@@ -81,6 +81,16 @@ if (!existsSync(bundlePath)) {
 }
 
 const zmodem = require_('zmodem.js')
+// Record ReadStreams the engine opens so teardown assertions can verify the
+// upload source is actually destroyed (a stale fd must not outlive the session).
+const fsModule = require_('fs')
+const nativeCreateReadStream = fsModule.createReadStream
+const openedReadStreams = []
+fsModule.createReadStream = (...args) => {
+  const stream = nativeCreateReadStream(...args)
+  openedReadStreams.push(stream)
+  return stream
+}
 const engine = require_(bundlePath)
 
 /**
@@ -180,12 +190,13 @@ function safeConsume(sentry, data) {
 }
 
 /** Attach our engine to a fake ssh session, collecting every broadcast. */
-function attachCollecting(sessionId, writeStream) {
+function attachCollecting(sessionId, writeStream, onDrain) {
   const events = []
   engine.attachZmodem(sessionId, {
     broadcast: (channel, payload) => events.push({ channel, payload }),
     toTerminal: () => {},
-    writeStream
+    writeStream,
+    ...(onDrain ? { onDrain } : {})
   })
   return events
 }
@@ -578,6 +589,169 @@ async function scenarioDetach() {
   }
 }
 
+/**
+ * 场景 6/7 共用：起一次上传，writeStream 在第 N 次调用后回 false，
+ * onDrain 只收集回调、不自动放行。返回 fake ssh peer 与本轮事件。
+ */
+function startBackpressuredUpload(sessionId, srcFile, limit) {
+  const events = []
+  const drainCbs = []
+  const outDir = mkTemp('.zm-out-bp-')
+  const remote = makeRemoteSentry((detection, self) => {
+    const s = detection.confirm()
+    if (s.type === 'receive') {
+      s.on('offer', (offer) => {
+        const chunks = []
+        offer.on('input', (p) => chunks.push(Buffer.from(p)))
+        offer
+          .accept()
+          .then(async () => {
+            const data = Buffer.concat(chunks)
+            writeFileSync(join(outDir, basename(offer.get_details().name)), data)
+            self.received = data
+          })
+          .catch(() => {})
+      })
+      s.start().catch(() => {})
+    }
+  }, (buf) => setTimeout(() => engine.feedZmodem(sessionId, buf), 0))
+
+  // Let the drain callbacks auto-fire once the harness has observed the stall.
+  let autoDrain = false
+  const fireDrains = () => {
+    const cbs = drainCbs.splice(0)
+    for (const cb of cbs) cb()
+  }
+  let calls = 0
+  engine.attachZmodem(sessionId, {
+    broadcast: (channel, payload) => events.push({ channel, payload }),
+    toTerminal: () => {},
+    writeStream: (id, data) => {
+      calls++
+      const accepted = autoDrain || calls <= limit
+      if (accepted) setTimeout(() => safeConsume(remote.sentry, data), 0)
+      else {
+        // The refused frame still has to reach the peer: a real ssh2 queue
+        // retains it and flushes it on drain. Dropping it corrupts the file.
+        setTimeout(() => safeConsume(remote.sentry, data), 0)
+        queueMicrotask(() => { if (autoDrain) fireDrains() })
+      }
+      return accepted
+    },
+    onDrain: (id, cb) => {
+      drainCbs.push(cb)
+      return () => {
+        const i = drainCbs.indexOf(cb)
+        if (i >= 0) drainCbs.splice(i, 1)
+      }
+    }
+  })
+  remote.sentry.consume(Buffer.from(zmodem.Header.build('ZRQINIT').to_hex()))
+  return { events, remote, drainCbs, calls: () => calls, releaseDrains: () => { autoDrain = true; fireDrains() } }
+}
+
+// ---- SCENARIO 6: send backpressure stalls reads until drain -------------------
+async function scenarioSendBackpressure() {
+  console.log('\n=== 场景 6: 上传 ssh 通道背压 -> 暂停读文件 + 进度诚实 ===')
+  const sessionId = `sess-${randomBytes(3).toString('hex')}`
+  const srcDir = mkTemp('.zm-src-bp-')
+  const srcFile = join(srcDir, 'backpressured.bin')
+  const payload = randomBytes(200_000)
+  writeFileSync(srcFile, payload)
+
+  // Limit handshake+file writes to 4 accepted frames, then wedge the channel.
+  const { events, remote, drainCbs, calls, releaseDrains } = startBackpressuredUpload(sessionId, srcFile, 4)
+  const offer = await waitForEvent(events, 'zmodem:offer')
+  if (!offer) fail('send-backpressure: no ZMODEM_OFFER received')
+  engine.respondZmodem({ id: offer.id, cancelled: false, paths: [srcFile] })
+
+  // Wait until the source is parked on the first refused write.
+  for (let i = 0; i < 200 && drainCbs.length === 0; i++) await sleep(10)
+  if (drainCbs.length === 0) fail('send-backpressure: no drain wait registered')
+  const callsAtWait = calls()
+  const bytesAtWait = Math.max(0, ...progressOf(events).map((e) => e.bytes))
+  await sleep(100)
+  if (calls() !== callsAtWait) {
+    fail(`send-backpressure: writeStream called while waiting (${calls()} vs ${callsAtWait})`)
+  }
+  const bytesWhileWaiting = Math.max(0, ...progressOf(events).map((e) => e.bytes))
+  if (bytesWhileWaiting > bytesAtWait) {
+    fail(`send-backpressure: progress advanced while waiting (${bytesWhileWaiting} vs ${bytesAtWait})`)
+  }
+  console.log(`[send-bp] source parked after ${callsAtWait} writes, bytes=${bytesAtWait} (stable across 100ms)`)
+
+  // Release the wait once, then let later refused writes drain automatically.
+  releaseDrains()
+  for (let i = 0; i < 100 && !events.some((e) => e.channel === 'zmodem:done'); i++) await sleep(20)
+  const done = doneOf(events)[0]
+  if (!done || !done.ok) fail(`send-backpressure: transfer did not complete ok: ${JSON.stringify(done)}`)
+  if (!remote.received || !payload.equals(remote.received)) {
+    const len = remote.received ? remote.received.length : 0
+    fail(`send-backpressure: remote content mismatch (${len} vs ${payload.length})`)
+  }
+  const last = progressOf(events)[progressOf(events).length - 1]
+  if (last.state !== 'done' || last.bytes !== payload.length) {
+    fail(`send-backpressure: bad final progress ${JSON.stringify(last)}`)
+  }
+  console.log(`[send-bp] drains released, remote received ${remote.received.length} byte-exact bytes`)
+  engine.detachZmodem(sessionId)
+}
+
+// ---- SCENARIO 7: a stall during a drain wait tears down cleanly ---------------
+async function scenarioSendStall() {
+  console.log('\n=== 场景 7: 上传背压后永不 drain -> 看门狗终结 ===')
+  const sessionId = `sess-${randomBytes(3).toString('hex')}`
+  const srcDir = mkTemp('.zm-src-bpstall-')
+  const srcFile = join(srcDir, 'stalled.bin')
+  writeFileSync(srcFile, randomBytes(200_000))
+
+  const { events, drainCbs, calls } = startBackpressuredUpload(sessionId, srcFile, 4)
+  // Shorten the watchdog by patching global setTimeout BEFORE confirm(), then
+  // respond. The engine captures the patched global when touchActivity runs.
+  const nativeSetTimeout = globalThis.setTimeout
+  const timers = new Set()
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 90_000) ms = 100 // stall watchdog only
+    const h = nativeSetTimeout(() => {
+      timers.delete(h)
+      fn(...args)
+    }, ms, ...args)
+    timers.add(h)
+    return h
+  }
+  try {
+    const offer = await waitForEvent(events, 'zmodem:offer')
+    if (!offer) fail('send-stall: no ZMODEM_OFFER received')
+    engine.respondZmodem({ id: offer.id, cancelled: false, paths: [srcFile] })
+    for (let i = 0; i < 200 && drainCbs.length === 0; i++) await sleep(10)
+    if (drainCbs.length === 0) fail('send-stall: no drain wait registered')
+    const doneAfter = doneOf(events).length
+    if (doneAfter !== 0) fail(`send-stall: done emitted too early: ${doneAfter}`)
+
+    const done = await waitForEvent(events, 'zmodem:done', 2000)
+    if (!done) fail('send-stall: watchdog did not tear down the session')
+    if (done.ok) fail(`send-stall: watchdog reported success: ${JSON.stringify(done)}`)
+    const callsAtDone = calls()
+    await sleep(50)
+    if (calls() !== callsAtDone) fail('send-stall: writeStream called after teardown')
+    const prog = progressOf(events)
+    if (prog[prog.length - 1].state !== 'error') {
+      fail(`send-stall: last progress state ${prog[prog.length - 1].state}, expected error`)
+    }
+    if (engine.isZmodemActive(sessionId)) fail('send-stall: engine still active after watchdog')
+    if (drainCbs.length !== 0) fail('send-stall: drain listener not released on teardown')
+    const freshStreams = openedReadStreams.splice(0)
+    if (freshStreams.length === 0 || freshStreams.some((s) => !s.destroyed)) {
+      fail('send-stall: upload file stream was not destroyed by teardown')
+    }
+    console.log('[send-stall] watchdog finalized session (ok=false), source destroyed, listener released')
+  } finally {
+    globalThis.setTimeout = nativeSetTimeout
+    for (const h of timers) clearTimeout(h)
+    engine.detachZmodem(sessionId)
+  }
+}
+
 // ---- run ----------------------------------------------------------------------
 const timer = setTimeout(() => fail('zmodem-e2e timed out'), 30000)
 try {
@@ -586,6 +760,8 @@ try {
   await scenarioThrottle()
   await scenarioWriteError()
   await scenarioDetach()
+  await scenarioSendBackpressure()
+  await scenarioSendStall()
 } finally {
   clearTimeout(timer)
   cleanupTempDirs()

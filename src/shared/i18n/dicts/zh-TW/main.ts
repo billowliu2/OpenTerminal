@@ -44,6 +44,7 @@ const main: Record<string, string> = {
   'main.sftp.commandExitCode': '指令結束碼 {code}',
   'main.sftp.cancelled': '已取消',
   'main.sftp.localNotAllowed': '本機路徑未獲授權: {path}。請改用「選擇檔案 / 選擇目錄」對話框重新選擇。',
+  'main.connections.encryptUnavailable': '系統金鑰鏈無法使用，無法安全儲存密碼/私鑰；請檢查系統憑證服務後再試一次。',
 
   'main.zmodem.transferFailed': '傳輸失敗',
   'main.zmodem.transferTimeout': '傳輸逾時',

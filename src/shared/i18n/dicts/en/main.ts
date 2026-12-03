@@ -44,6 +44,7 @@ const main: Record<string, string> = {
   'main.sftp.commandExitCode': 'Command exited with code {code}',
   'main.sftp.cancelled': 'Cancelled',
   'main.sftp.localNotAllowed': 'Local path not authorised: {path}. Pick it again with the "choose file / choose directory" dialog.',
+  'main.connections.encryptUnavailable': 'The system keychain is unavailable, so the password/private key cannot be saved securely. Check the system credential service and try again.',
 
   'main.zmodem.transferFailed': 'Transfer failed',
   'main.zmodem.transferTimeout': 'Transfer timed out',

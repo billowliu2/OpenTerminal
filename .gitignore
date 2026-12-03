@@ -42,6 +42,7 @@ tests/.ssh.cjs
 tests/.updater.cjs
 tests/.ipc.cjs
 tests/.ipc-channels.cjs
+tests/.i18n.cjs
 tests/.log-sanitizer.cjs
 tests/.reserved-accelerators.cjs
 tests/.terminal-title.cjs

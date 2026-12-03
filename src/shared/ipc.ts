@@ -237,7 +237,7 @@ export interface PtyDataEvent {
 
 export interface PtyExitEvent {
   id: string
-  exitCode: number
+  exitCode: number | null
 }
 
 /** Answer to SESSION_STATE: what the main process still knows about a session. */
@@ -246,7 +246,7 @@ export interface SessionStateResult {
   exists: boolean
   /** the session exited; `exitCode` then carries the status it died with */
   exited: boolean
-  /** null unless `exited` */
+  /** null unless `exited`; also null when the transport closes without a status */
   exitCode: number | null
 }
 

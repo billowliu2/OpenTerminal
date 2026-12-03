@@ -463,16 +463,18 @@ export const FilePanel = memo(function FilePanel({ sessionId }: FilePanelProps):
   }
 
   const adjustScale = useCallback((delta: number): void => {
-    setScale((prev) => {
-      const next = normalizeScale(prev + delta)
-      try {
-        window.localStorage.setItem(FONT_SCALE_KEY, String(next))
-      } catch {
-        // ignore
-      }
-      return next
-    })
+    setScale((prev) => normalizeScale(prev + delta))
   }, [])
+
+  // Persist outside the updater: React may replay updater functions, and any
+  // side effect in there is not allowed to run more than once.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FONT_SCALE_KEY, String(scale))
+    } catch {
+      // ignore
+    }
+  }, [scale])
 
   // Windowed list state. `viewportH` is measured off the scroll container and
   // `firstVisible` only advances when the scroll offset crosses a row boundary,

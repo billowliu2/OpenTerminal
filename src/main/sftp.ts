@@ -149,6 +149,20 @@ export function formatMode(mode: number): string {
 const sftpCache = new Map<string, SFTPWrapper>()
 
 /**
+ * Single-flight subsystem open. The promise is installed before any await, so
+ * two operations starting on the same tick share one channel (a second channel
+ * makes strict sshd drop the whole SSH connection). Every entry is released in
+ * a finally-style callback, including on a rejected open.
+ */
+const sftpOpening = new Map<string, Promise<SFTPWrapper>>()
+
+/** Bumped by evictSftp/closeSftp: an open landing after either must be discarded. */
+const sftpGenerations = new Map<string, number>()
+
+/** A session never seen before is at generation 0; use this on both sides. */
+const generationOf = (id: string): number => sftpGenerations.get(id) ?? 0
+
+/**
  * Our own "session is gone" error. `isTransportError` classifies on the class,
  * not on the message text: the message is translated, the classifier must not
  * depend on the active locale.
@@ -173,10 +187,28 @@ class OperationError extends Error {}
 async function sftpOf(sessionId: string): Promise<SFTPWrapper> {
   const cached = sftpCache.get(sessionId)
   if (cached) return cached
+  const pending = sftpOpening.get(sessionId)
+  if (pending) return pending
   const client = clientProvider?.(sessionId)
   if (!client) {
     throw new SessionGoneError(t('main.sftp.sessionGone'))
   }
+  const generation = generationOf(sessionId)
+  const opening = openSftp(sessionId, client, generation)
+  // Installed before the first await: a second operation arriving while the
+  // subsystem is being opened joins this promise instead of opening a channel.
+  sftpOpening.set(sessionId, opening)
+  try {
+    return await opening
+  } finally {
+    // A concurrent evict may already have replaced the entry; never delete a
+    // newer attempt's promise (its late events would then leak back in).
+    if (sftpOpening.get(sessionId) === opening) sftpOpening.delete(sessionId)
+  }
+}
+
+/** The cache-miss path: open exactly one subsystem channel and publish it. */
+async function openSftp(sessionId: string, client: Client, generation: number): Promise<SFTPWrapper> {
   const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
     // A half-dead client can accept the subsystem request and then never call
     // back; bound the wait (like execQuiet does) so withSftp can evict and retry.
@@ -196,6 +228,16 @@ async function sftpOf(sessionId: string): Promise<SFTPWrapper> {
       reject(err)
     }
   })
+  // The session may have closed, or the channel been evicted, while we waited.
+  // Caching that late wrapper would strand a live channel nobody can reach.
+  if (!clientProvider?.(sessionId) || generationOf(sessionId) !== generation) {
+    try {
+      sftp.end?.()
+    } catch {
+      // best effort — the channel may already be dead
+    }
+    throw new SessionGoneError(t('main.sftp.sessionGone'))
+  }
   // ssh2.d.ts declares only the used surface; the wrapper is an EventEmitter
   ;(sftp as SFTPWrapper & { on(event: 'error', cb: (err: Error) => void): void }).on('error', (err: Error) => {
     console.error(`[sftp] channel error sessionId=${sessionId}: ${err.message}`)
@@ -208,6 +250,8 @@ async function sftpOf(sessionId: string): Promise<SFTPWrapper> {
 function evictSftp(sessionId: string): void {
   const sftp = sftpCache.get(sessionId)
   sftpCache.delete(sessionId)
+  sftpOpening.delete(sessionId)
+  sftpGenerations.set(sessionId, (sftpGenerations.get(sessionId) ?? 0) + 1)
   try {
     sftp?.end?.()
   } catch {
@@ -238,11 +282,16 @@ function isTransportError(err: unknown): boolean {
 
 /** Run `fn` with the session's cached sftp; a dead cached channel is evicted and retried once. */
 async function withSftp<T>(sessionId: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+  let sftp: SFTPWrapper | undefined
   try {
-    return await fn(await sftpOf(sessionId))
+    sftp = await sftpOf(sessionId)
+    return await fn(sftp)
   } catch (err) {
     if (!isTransportError(err)) throw err
-    evictSftp(sessionId)
+    // Only the wrapper whose operation failed may be evicted: under a race the
+    // cache could hold a different, healthy channel belonging to another op.
+    // An open that never produced a wrapper has nothing to evict.
+    if (sftp && sftpCache.get(sessionId) === sftp) evictSftp(sessionId)
     return fn(await sftpOf(sessionId))
   }
 }

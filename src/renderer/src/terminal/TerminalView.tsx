@@ -722,7 +722,7 @@ export function TerminalView({
   const [menuHasSel, setMenuHasSel] = useState(false)
   const [paste, setPaste] = useState<{ noPrompt: boolean; disableDetection: boolean } | null>(null)
   const [dead, setDead] = useState(false)
-  const [exitCode, setExitCode] = useState(0)
+  const [exitCode, setExitCode] = useState<number | null>(0)
   const [recording, setRecording] = useState(false)
   // Inline command-completion overlays built from history/library (M5).
   const [suggestions, setSuggestions] = useState<CommandItem[]>([])
@@ -1512,7 +1512,7 @@ export function TerminalView({
     const pending: string[] = []
     // Death state, shared by the PTY_EXIT subscription and the SESSION_STATE
     // query below: the two paths must land identically.
-    const markDead = (code: number): void => {
+    const markDead = (code: number | null): void => {
       // Two buffers may still hold the session's final output: the highlight
       // stream (it holds every escape-free chunk's trailing text run) and the
       // batcher (a ~16ms window of what the stream already released). Both must
@@ -1562,7 +1562,7 @@ export function TerminalView({
       .getSessionLiveState(sessionId)
       .then((state) => {
         if (disposed || !state.exited) return
-        markDead(state.exitCode ?? 0)
+        markDead(state.exitCode)
       })
       .catch(() => undefined)
 
@@ -1996,7 +1996,7 @@ export function TerminalView({
           )}
           {dead && (
             <div className="term-dead-mask">
-              <div>{tFor(language, 'terminal.dead.message', { code: exitCode })}</div>
+              <div>{tFor(language, 'terminal.dead.message', { code: exitCode ?? tFor(language, 'terminal.dead.unknownCode') })}</div>
               <button type="button" className="term-dead-btn" onClick={() => onCloseRef.current()}>{tFor(language, 'common.close')}</button>
             </div>
           )}

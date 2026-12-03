@@ -33,8 +33,10 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
   type TabPanel = (typeof panel.panels)[number]
   const [title, setTitle] = useState<string | undefined>(api.title)
   const [pending, setPending] = useState<TabPanel[] | null>(null)
+  const [, forceMenuRefresh] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const selfIndex = panel.panels.findIndex((p) => p.api === api)
+  const groupSize = panel.panels.length
 
   // dockview keeps the tab component in its own render slot — a re-render of
   // App/Workspace does not reach it — so the language has to be subscribed here
@@ -141,11 +143,16 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
     return () => doc.removeEventListener('keydown', onKeyDown, true)
   }, [api])
 
+  // dockview keeps this component mounted when the tab is dragged into another
+  // group, so `panel` (and the flags derived from it) can be stale at render
+  // time. The menu is only read when it opens, so a tick on open re-reads
+  // `api.group` and rebuilds `menu` before any item can be clicked — no
+  // per-render subscription to dockview's layout events needed.
   const menu: MenuProps = {
     items: [
       { key: 'close', label: tFor(language, 'common.close') },
-      { key: 'closeOthers', label: tFor(language, 'workspace.tab.closeOthers'), disabled: panel.panels.length <= 1 },
-      { key: 'closeRight', label: tFor(language, 'workspace.tab.closeRight'), disabled: selfIndex === -1 || selfIndex === panel.panels.length - 1 }
+      { key: 'closeOthers', label: tFor(language, 'workspace.tab.closeOthers'), disabled: groupSize <= 1 },
+      { key: 'closeRight', label: tFor(language, 'workspace.tab.closeRight'), disabled: selfIndex === -1 || selfIndex === groupSize - 1 }
     ],
     onClick: ({ key }) => {
       const self = selfPanel()
@@ -171,7 +178,13 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
 
   return (
     <>
-      <Dropdown menu={menu} trigger={['contextMenu']}>
+      <Dropdown
+        menu={menu}
+        trigger={['contextMenu']}
+        onOpenChange={(open) => {
+          if (open) forceMenuRefresh((tick) => tick + 1)
+        }}
+      >
         <div
           ref={rootRef}
           className={`workspace-terminal-tab${isSsh ? ' workspace-terminal-tab-ssh' : ''}`}

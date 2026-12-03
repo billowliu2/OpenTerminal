@@ -134,7 +134,10 @@ export function registerIpc(): void {
   // session is actively logging; logStop finalizes on session close / kill.
   registerLogHooks(
     (id, data) => cmds.logWrite(id, data),
-    (id) => cmds.logStop(id)
+    (id) => cmds.logStop(id),
+    (line) => {
+      void appLog('main', line)
+    }
   )
 
   // Runtime deps for the session layer (pty.ts routes into ssh.ts, which stays

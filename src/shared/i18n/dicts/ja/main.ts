@@ -44,6 +44,7 @@ const main: Record<string, string> = {
   'main.sftp.commandExitCode': 'コマンドの終了コード {code}',
   'main.sftp.cancelled': 'キャンセルしました',
   'main.sftp.localNotAllowed': 'ローカルパスが許可されていません: {path}。「ファイルを選択 / ディレクトリを選択」ダイアログで選び直してください。',
+  'main.connections.encryptUnavailable': 'システムのキーチェーンが利用できないため、パスワード/秘密鍵を安全に保存できません。システムの認証サービスを確認してからもう一度お試しください。',
 
   'main.zmodem.transferFailed': '転送に失敗しました',
   'main.zmodem.transferTimeout': '転送がタイムアウトしました',

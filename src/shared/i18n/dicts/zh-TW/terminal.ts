@@ -20,7 +20,8 @@ const terminal: Record<string, string> = {
   'terminal.paste.noPrompt': '本次工作階段不再提示',
   'terminal.paste.disableDetection': '關閉後續貼上偵測',
   'terminal.paste.hint': '可在一般終端機設定中重新開啟或切換偵測策略。',
-  'terminal.dead.message': '處理程序已結束 (代碼 {code})'
+  'terminal.dead.message': '處理程序已結束 (代碼 {code})',
+  'terminal.dead.unknownCode': '未知'
 }
 
 export default terminal

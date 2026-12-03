@@ -14,6 +14,8 @@
  *     outside the granted tree is refused while one pointing inside is not
  *   - a grant is re-checked on every use: a path that has since disappeared
  *     stops being valid
+ *   - otimg:// serves only a granted configured file, even when the request
+ *     spells the same file differently
  *   - granting through the wrong dialog (a directory via pickFiles, a file via
  *     pickDirectory) grants nothing
  *
@@ -49,7 +51,7 @@ if (!existsSync(bundlePath)) {
 }
 
 const require_ = createRequire(import.meta.url)
-const { grantedPaths, grantPickedFiles, grantPickedDirectory } = require_(bundlePath)
+const { grantedPaths, grantPickedFiles, grantPickedDirectory, serveBackgroundImage } = require_(bundlePath)
 
 let failed = 0
 const ok = (cond, msg) => {
@@ -100,6 +102,21 @@ try {
   ok(grantedPaths.readSource(pickedDir) === null, 'a directory is not a valid read source')
   ok(grantedPaths.readSource(`${pickedFile}.nope`) === null, 'a missing path is refused')
   ok(grantedPaths.readSource('') === null, 'an empty path is refused')
+
+  console.log('the otimg handler serves only a granted configured file')
+  ok(serveBackgroundImage(pickedFile, '') === null, 'an empty configured path serves nothing')
+  ok(serveBackgroundImage(pickedFile, otherFile) === null, 'an un-granted configured path serves nothing')
+  ok(serveBackgroundImage(otherFile, pickedFile) === null, 'an un-granted requested path is refused')
+  ok(
+    serveBackgroundImage(pickedFile.toLowerCase(), pickedFile) === realpathSync(pickedFile),
+    'a differently-cased request for the same real file is accepted'
+  )
+  const vanishedImage = join(root, 'vanished.png')
+  writeFileSync(vanishedImage, 'x')
+  grantPickedFiles([vanishedImage])
+  ok(serveBackgroundImage(vanishedImage, vanishedImage) === realpathSync(vanishedImage), 'granted image is served')
+  rmSync(vanishedImage)
+  ok(serveBackgroundImage(vanishedImage, vanishedImage) === null, 'a deleted configured file serves nothing')
 
   console.log('a picked directory accepts writes below it, and nothing else')
   grantPickedDirectory(pickedDir)

@@ -14,6 +14,7 @@ import {
   isHighlightCategory,
   isLockAutoDelay,
   isUpdateCheckInterval,
+  highlightModeOf,
   lockAutoDelayOf,
   type AppSettings,
   type HighlightRule,
@@ -39,6 +40,7 @@ import { broadcast } from './broadcast'
 import { writeJson } from './store'
 import { installRuleRuntime } from './ruleRuntime'
 import { applyGlobalShortcut } from './globalShortcuts'
+import { grantedPaths } from './localPathGrants'
 import { applyWindowChrome } from './windowChrome'
 import { setAppLogEnabled } from './appLog'
 
@@ -389,6 +391,12 @@ function sanitizeLock(value: unknown, errors: string[]): LockSettings {
   }
 }
 
+/** Finite number in [min, max], otherwise the shipped default (clamped too). */
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback
+  return Math.min(max, Math.max(min, n))
+}
+
 function deepMerge(raw: unknown): { settings: AppSettings; errors: string[] } {
   const errors: string[] = []
   const lock = sanitizeLock(
@@ -453,6 +461,22 @@ function deepMerge(raw: unknown): { settings: AppSettings; errors: string[] } {
         DEFAULT_SETTINGS.terminal.cursorInactiveStyle
       )
       terminal.rendererMode = pickRendererMode(terminal.rendererMode, DEFAULT_SETTINGS.terminal.rendererMode)
+      // These two feed antd Sliders (10..100 / 0..90). A hand-edited value
+      // outside the band used to render past the track; repair on load like
+      // the font numerics above, with the shipped default for junk numbers.
+      terminal.backgroundImageOpacity = clampNumber(
+        terminal.backgroundImageOpacity,
+        DEFAULT_SETTINGS.terminal.backgroundImageOpacity,
+        10,
+        100
+      )
+      terminal.backgroundImageDim = clampNumber(
+        terminal.backgroundImageDim,
+        DEFAULT_SETTINGS.terminal.backgroundImageDim,
+        0,
+        90
+      )
+      terminal.highlightMode = highlightModeOf(terminal.highlightMode)
     }
     if (Array.isArray(packageSettings.customThemes)) {
       customThemes = packageSettings.customThemes
@@ -724,7 +748,10 @@ function healClampedFontSettings(raw: unknown, healed: AppSettings): void {
       ...(Object.keys(FONT_LIMITS) as Array<keyof typeof FONT_LIMITS>),
       'cursorStyle',
       'cursorInactiveStyle',
-      'rendererMode'
+      'rendererMode',
+      'highlightMode',
+      'backgroundImageOpacity',
+      'backgroundImageDim'
     ] as Array<keyof TerminalSettings>
     const changed = fatalKeys.some((key) => stored[key] !== undefined && stored[key] !== healed.terminal[key])
     if (changed) writeJson(settingsPath(), healed)
@@ -797,14 +824,33 @@ export function saveSettings(next: Partial<AppSettings>): Promise<AppSettings> {
   // win over the stored state; stale-but-sent fields still do, which is why
   // main-process writes go through mutateSettings on the freshly read state
   // instead of this path.
-  return mutateSettings((current) => ({
-    ...current,
-    ...next,
-    terminal: { ...current.terminal, ...next.terminal },
-    system: { ...current.system, ...next.system },
-    lock: { ...current.lock, ...next.lock }
-  }))
+  return mutateSettings((current) => {
+    const merged: AppSettings = {
+      ...current,
+      ...next,
+      terminal: { ...current.terminal, ...next.terminal },
+      system: { ...current.system, ...next.system },
+      lock: { ...current.lock, ...next.lock }
+    }
+    // Renderer→main path: a path the user did not pick in a dialog must not
+    // become the configured image (otimg:// then trusts that setting). Empty
+    // removes the image, so it is always allowed. mutateSettings is the trusted
+    // main-process path and deliberately bypasses this check.
+    const image: unknown = next.terminal?.backgroundImage
+    if (
+      typeof image === 'string' &&
+      image !== '' &&
+      image !== current.terminal.backgroundImage &&
+      grantedPaths.readSource(image) === null
+    ) {
+      merged.terminal.backgroundImage = current.terminal.backgroundImage
+    }
+    return merged
+  })
 }
+
+/** Test seam: let the offline store test grant a path through this instance. */
+export { grantPickedFiles } from './localPathGrants'
 
 export function registerSettingsIpc(): void {
   migrateDefaultsOnce()

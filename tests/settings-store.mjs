@@ -17,7 +17,7 @@
  *     --alias:@shared=./src/shared
  *   node tests/settings-store.mjs
  */
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -336,7 +336,7 @@ console.log('[value bands]')
   const bad = await roundTrip({
     terminal: { ...store.loadSettings().terminal, highlightMode: 'nonsense' }
   })
-  ok(bad.terminal.highlightMode === 'nonsense', 'an unknown mode is stored as-is (readers normalise it)')
+  ok(bad.terminal.highlightMode === 'all', 'an unknown mode is clamped to the default all')
 }
 {
   const kept = (await roundTrip({ highlightRules: [rule({ basic: true })] })).highlightRules
@@ -463,6 +463,53 @@ console.log('[value bands]')
     dropped.length === 1 && dropped[0].category === undefined,
     'an unknown category is dropped rather than stored'
   )
+}
+
+// ---- 3a. background-image sliders are clamped on load ------------------------
+console.log('[background image sliders]')
+{
+  const term = store.loadSettings().terminal
+  for (const [key, bad, want] of [
+    ['backgroundImageOpacity', 300, 100],
+    ['backgroundImageOpacity', 5, 10],
+    ['backgroundImageOpacity', NaN, term.backgroundImageOpacity],
+    ['backgroundImageDim', 95, 90],
+    ['backgroundImageDim', -1, 0],
+    ['backgroundImageDim', NaN, term.backgroundImageDim]
+  ]) {
+    const back = (await roundTrip({ terminal: { ...term, [key]: bad } })).terminal[key]
+    ok(back === want, `${key} ${bad} is clamped to ${want} on load (got ${back})`)
+  }
+}
+
+// ---- 3b. renderer-chosen background images must be granted -------------------
+console.log('[background image grant]')
+{
+  const image = join(userData, 'chosen.png')
+  writeFileSync(image, 'png')
+  const real = realpathSync(image)
+  const other = join(userData, 'other.png')
+  writeFileSync(other, 'png')
+  // Start from a known granted value so "not persisted" is observable.
+  store.grantPickedFiles([other])
+  const initial = await roundTrip({ terminal: { ...store.loadSettings().terminal, backgroundImage: other } })
+  ok(initial.terminal.backgroundImage === realpathSync(other), 'a granted image is persisted')
+
+  const refused = await store.saveSettings({
+    terminal: { backgroundImage: real }
+  })
+  ok(
+    refused.terminal.backgroundImage === realpathSync(other) &&
+      store.loadSettings().terminal.backgroundImage === realpathSync(other),
+    'an un-granted image is not persisted by saveSettings'
+  )
+
+  store.grantPickedFiles([real])
+  const accepted = await store.saveSettings({ terminal: { backgroundImage: real } })
+  ok(accepted.terminal.backgroundImage === real, 'a granted image is persisted by saveSettings')
+
+  const cleared = await store.saveSettings({ terminal: { backgroundImage: '' } })
+  ok(cleared.terminal.backgroundImage === '', 'an empty image path always clears the image')
 }
 
 // ---- 4. preset refresh on an upgrading install ------------------------------

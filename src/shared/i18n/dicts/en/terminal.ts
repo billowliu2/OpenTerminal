@@ -21,7 +21,8 @@ const terminal: Record<string, string> = {
   'terminal.paste.disableDetection': 'Disable paste detection from now on',
   'terminal.paste.hint':
     'You can turn it back on or change the detection policy in the general terminal settings.',
-  'terminal.dead.message': 'Process exited (code {code})'
+  'terminal.dead.message': 'Process exited (code {code})',
+  'terminal.dead.unknownCode': 'unknown'
 }
 
 export default terminal

@@ -14,6 +14,7 @@ import { attachZmodem, detachZmodem, feedZmodem, isZmodemActive } from './zmodem
 import { pickAdapter } from './shellIntegration'
 import { loadSettings } from './settingsStore'
 import { statSync } from 'fs'
+import { normalizeExitCode, sessionExitLog, sessionTerminationLog, type SessionTerminationReason } from '../shared/sessionExit'
 
 // Re-export so the session-layer loopback bundle (tests/*-e2e.mjs) can drive the
 // M3 polling engine without importing src/main/sysinfo.ts separately.
@@ -29,10 +30,20 @@ export { startPolling, stopPolling, forceStopPolling } from './sysinfo'
 type DataLogger = (id: string, data: string) => void
 let dataLogger: DataLogger | undefined
 let logStopper: (id: string) => void | undefined
+let sessionEventLogger: ((line: string) => void) | undefined
 
-export function registerLogHooks(log: DataLogger, stop: (id: string) => void): void {
+export function registerLogHooks(log: DataLogger, stop: (id: string) => void, event?: (line: string) => void): void {
   dataLogger = log
   logStopper = stop
+  sessionEventLogger = event
+}
+
+function reportSessionEvent(line: string): void {
+  try {
+    sessionEventLogger?.(line)
+  } catch {
+    // Diagnostics must never interfere with session cleanup.
+  }
 }
 
 function safeLog(id: string, data: string): void {
@@ -113,9 +124,9 @@ export function getSessionReplay(id: string): string {
  * catching up.
  */
 const MAX_SESSION_EXITS = 512
-const sessionExits = new Map<string, number>()
+const sessionExits = new Map<string, number | null>()
 
-function rememberSessionExit(id: string, exitCode: number): void {
+function rememberSessionExit(id: string, exitCode: number | null): void {
   // Re-inserting keeps the map in "most recently exited last" order.
   sessionExits.delete(id)
   sessionExits.set(id, exitCode)
@@ -132,9 +143,8 @@ function rememberSessionExit(id: string, exitCode: number): void {
  */
 export function sessionState(id: string): SessionStateResult {
   if (sessions.has(id)) return { exists: true, exited: false, exitCode: null }
-  const exitCode = sessionExits.get(id)
-  if (exitCode === undefined) return { exists: false, exited: false, exitCode: null }
-  return { exists: false, exited: true, exitCode }
+  if (!sessionExits.has(id)) return { exists: false, exited: false, exitCode: null }
+  return { exists: false, exited: true, exitCode: sessionExits.get(id) ?? null }
 }
 
 /**
@@ -291,16 +301,18 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
     }
   })
 
-  pty.onExit(({ exitCode }) => {
+  pty.onExit(({ exitCode, signal }) => {
+    reportSessionEvent(sessionExitLog('local', id, exitCode, signal))
     try {
+      const normalizedExitCode = normalizeExitCode(exitCode)
       sessions.delete(id)
       // The session is gone: drop its replay buffer too (killPty was the only
       // path that did, so naturally-exiting shells leaked up to 64KB each).
       replayBuffers.delete(id)
       // Remember the code for panes that subscribe after this broadcast.
-      rememberSessionExit(id, exitCode)
+      rememberSessionExit(id, normalizedExitCode)
       safeStopLog(id)
-      broadcast(Ipc.PTY_EXIT, { id, exitCode })
+      broadcast(Ipc.PTY_EXIT, { id, exitCode: normalizedExitCode })
     } catch {
       // never crash the event loop
     }
@@ -403,14 +415,39 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
       safeLog(id, text)
       deps.broadcast(Ipc.PTY_DATA, { id, data: text })
     },
-    writeStream: (id, data) => {
+    writeStream: (id, data): boolean => {
       const s = sessions.get(id)
       if (s?.kind === 'ssh') {
         try {
-          s.ssh.stream.write(data)
+          return s.ssh.stream.write(data)
         } catch {
           // stream may already be dead
         }
+      }
+      return false
+    },
+    // Send-side backpressure: writeStream's boolean says when the channel is
+    // backed up; the engine pauses the file source until 'drain'. Teardown
+    // calls the returned unsubscribe so a dead stream cannot keep a listener.
+    onDrain: (id, cb) => {
+      const s = sessions.get(id)
+      if (s?.kind !== 'ssh') {
+        // No stream to watch: wake on a microtask so teardown can proceed.
+        queueMicrotask(cb)
+        return () => {}
+      }
+      try {
+        s.ssh.stream.once('drain', cb)
+        return () => {
+          try {
+            s.ssh.stream.off('drain', cb)
+          } catch {
+            // stream may already be dead
+          }
+        }
+      } catch {
+        queueMicrotask(cb)
+        return () => {}
       }
     },
     // Receive-side backpressure: pausing the ssh stream stops the bytes that
@@ -458,7 +495,9 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
   const teardownSshStream = (exitCode: number): void => {
     if (sshClosed) return
     sshClosed = true
+    reportSessionEvent(sessionExitLog('ssh', handle.id, exitCode))
     try {
+      const normalizedExitCode = normalizeExitCode(exitCode)
       // Session is gone: no shared poll may survive any remaining panel refs.
       forceStopPolling(handle.id)
       closeSftp(handle.id)
@@ -467,8 +506,8 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
       sessions.delete(handle.id)
       replayBuffers.delete(handle.id)
       sshDecoders.delete(handle.id)
-      rememberSessionExit(handle.id, exitCode)
-      deps.broadcast(Ipc.PTY_EXIT, { id: handle.id, exitCode })
+      rememberSessionExit(handle.id, normalizedExitCode)
+      deps.broadcast(Ipc.PTY_EXIT, { id: handle.id, exitCode: normalizedExitCode })
     } catch {
       // never crash the event loop
     }
@@ -519,7 +558,8 @@ export function resizePty(id: string, cols: number, rows: number): void {
   }
 }
 
-function killSession(id: string): void {
+function killSession(id: string, reason: SessionTerminationReason = 'renderer-request'): void {
+  reportSessionEvent(sessionTerminationLog(reason, id))
   // Forced: the session is being destroyed, so the shared poll must stop even
   // if split panels still hold references.
   forceStopPolling(id)
@@ -561,7 +601,7 @@ export function killPty(id: string): void {
 export function killPtysByOwner(owner: number): void {
   for (const id of [...sessions.keys()]) {
     if (sessions.get(id)?.owner !== owner) continue
-    killSession(id)
+    killSession(id, 'renderer-gone')
   }
   // A connect that has not resolved yet has no session entry to match on, so it
   // would finish later and register an orphan.
@@ -571,6 +611,7 @@ export function killPtysByOwner(owner: number): void {
 export function killAllPtys(): void {
   abortPendingOpens(() => true)
   for (const id of sessions.keys()) {
+    reportSessionEvent(sessionTerminationLog('app-quit', id))
     forceStopPolling(id)
     closeSftp(id)
     detachZmodem(id)

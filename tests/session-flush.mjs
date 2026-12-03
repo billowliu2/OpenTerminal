@@ -77,7 +77,7 @@ console.log('the batcher window is always closed')
 console.log('[markDead production wiring]')
 {
   let body = readFileSync('src/renderer/src/terminal/TerminalView.tsx', 'utf8')
-  const markStart = body.indexOf('const markDead = (code: number): void => {')
+  const markStart = body.indexOf('const markDead = (code: number | null): void => {')
   ok(markStart !== -1, 'markDead exists')
   if (markStart !== -1) {
     // The function body is delimited by balanced braces from the first one after

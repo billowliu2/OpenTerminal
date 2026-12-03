@@ -57,11 +57,16 @@ export function findUrls(text: string): FoundLink[] {
   scan(BARE_HOST, false)
   // A bare host inside a scheme URL (`http://localhost:5000`) matches both
   // patterns; keep the longer, scheme-carrying one.
-  out.sort((a, b) => a.start - b.start || b.end - a.end)
+  // Longest wins for every overlap shape, not just nested ones: sorting by
+  // start first would let a shorter earlier span evict a longer one that begins
+  // inside it. Keep the greedy order separate from the returned order, which
+  // stays start-ascending for the link provider.
+  out.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start)
   const kept: FoundLink[] = []
   for (const link of out) {
     if (kept.some((k) => link.start < k.end && link.end > k.start)) continue
     kept.push(link)
   }
+  kept.sort((a, b) => a.start - b.start)
   return kept
 }

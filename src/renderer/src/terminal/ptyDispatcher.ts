@@ -14,7 +14,7 @@ import type { PtyDataEvent, PtyExitEvent } from '@shared/ipc'
  */
 
 type DataHandler = (data: string) => void
-type ExitHandler = (exitCode: number) => void
+type ExitHandler = (exitCode: number | null) => void
 
 const dataHandlers = new Map<string, Set<DataHandler>>()
 const exitHandlers = new Map<string, Set<ExitHandler>>()

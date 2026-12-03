@@ -415,6 +415,229 @@ console.log('a missing session is refused without opening anything')
   }))
 }
 
+// ---- 5b. one subsystem channel per session, even under a race ---------------
+console.log('the first open on a fresh session succeeds without a prior closeSftp')
+{
+  reset(() => 'ok')
+  // Fresh ids, never touched elsewhere in this file: no closeSftp first, so
+  // generation is absent (0) on both sides of the landing guard.
+  let opens = 0
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      opens++
+      const w = makeWrapper()
+      openedChannels.push(w)
+      setTimeout(() => cb(null, w), 5)
+    }
+  }))
+  const first = await expectReject(sftp.listRemote('fresh-single', '/home'), 'first')
+  ok(!first.rejected, `the first open on a fresh session resolves (${first.message})`)
+  ok(opens === 1, `client.sftp was called exactly once (${opens})`)
+}
+
+console.log('two concurrent operations share one subsystem open on a fresh session')
+{
+  let opens = 0
+  reset(() => 'ok')
+  sftp.registerSftpClientProvider(() => ({
+    // Async callback: both listRemote calls start while the open is in flight.
+    sftp: (cb) => {
+      opens++
+      const w = makeWrapper()
+      openedChannels.push(w)
+      setTimeout(() => cb(null, w), 10)
+    }
+  }))
+  const [a, b] = await Promise.all([
+    sftp.listRemote('fresh-concurrent', '/home'),
+    sftp.listRemote('fresh-concurrent', '/home')
+  ])
+  ok(opens === 1, `client.sftp was called exactly once (${opens})`)
+  ok(openedChannels.length === 1, `exactly one channel was opened (${openedChannels.length})`)
+  ok(a.length === 2 && b.length === 2, 'both callers resolved with the listing')
+  ok(calls.filter((c) => c.op === 'readdir').length === 2, 'both operations ran on the shared channel')
+}
+
+console.log('two concurrent operations share one subsystem open')
+{
+  let opens = 0
+  reset(() => 'ok')
+  sftp.closeSftp('sf-race')
+  sftp.registerSftpClientProvider(() => ({
+    // Async callback: both listRemote calls start while the open is in flight.
+    sftp: (cb) => {
+      opens++
+      const w = makeWrapper()
+      openedChannels.push(w)
+      setTimeout(() => cb(null, w), 10)
+    }
+  }))
+  const [a, b] = await Promise.all([
+    sftp.listRemote('sf-race', '/home'),
+    sftp.listRemote('sf-race', '/home')
+  ])
+  ok(opens === 1, `client.sftp was called exactly once (${opens})`)
+  ok(openedChannels.length === 1, `exactly one channel was opened (${openedChannels.length})`)
+  ok(a.length === 2 && b.length === 2, 'both callers resolved with the listing')
+  ok(calls.filter((c) => c.op === 'readdir').length === 2, 'both operations ran on the shared channel')
+}
+
+console.log('a failed open rejects all waiters without poisoning the next call')
+{
+  let opens = 0
+  reset(() => 'ok')
+  sftp.closeSftp('sf-fail')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      opens++
+      // Deliberately async: the single-flight entry must already be installed.
+      setTimeout(() => cb(new Error('open exploded')), 10)
+    }
+  }))
+  const [r1, r2] = await Promise.all([
+    expectReject(sftp.listRemote('sf-fail', '/home'), 'first'),
+    expectReject(sftp.listRemote('sf-fail', '/home'), 'second')
+  ])
+  ok(r1.rejected && r2.rejected, 'both concurrent callers rejected')
+  ok(opens === 1, `only one open was attempted (${opens})`)
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      opens++
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+  const r3 = await expectReject(sftp.listRemote('sf-fail', '/home'), 'third')
+  ok(!r3.rejected, 'the next call opens again and succeeds')
+  ok(opens === 2 && openedChannels.length === 1, `the failed attempt left no cached or in-flight entry (${opens} opens)`)
+}
+
+console.log('a channel landing after closeSftp is ended, not cached')
+{
+  let release
+  let lateWrapper
+  reset(() => 'ok')
+  sftp.closeSftp('sf-late')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      lateWrapper = makeWrapper()
+      lateWrapper.end = () => calls.push({ op: 'end', target: 'late' })
+      openedChannels.push(lateWrapper)
+      release = () => cb(null, lateWrapper)
+      // No callback yet — closeSftp runs while the open is in flight.
+    }
+  }))
+  const waiting = expectReject(sftp.listRemote('sf-late', '/home'), 'late')
+  ok(await waitFor(() => typeof release === 'function', 1000), 'the open is in flight')
+  sftp.closeSftp('sf-late')
+  // The session may still be registered; the generation bump alone must reject
+  // the late wrapper (and withSftp then retries once on a fresh channel).
+  let retries = 0
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      retries++
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+  release()
+  const r = await waiting
+  ok(!r.rejected, 'the first operation retries and resolves on a fresh channel')
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'late').length === 1, 'the late channel was ended')
+  ok(retries === 1, `the late open caused exactly one fresh retry (${retries})`)
+  ok(openedChannels.length === 2 && openedChannels[1] !== lateWrapper, 'the late wrapper was never cached')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+  const after = await expectReject(sftp.listRemote('sf-late', '/home'), 'after')
+  ok(!after.rejected, 'a later call resolves')
+  ok(openedChannels.length === 2, 'the wrapper opened by the retry is still cached (no new open)')
+}
+
+console.log('a session that disappears mid-open rejects the direct caller with the session-gone error')
+{
+  let release
+  reset(() => 'ok')
+  sftp.closeSftp('sf-missing')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      w.end = () => calls.push({ op: 'end', target: 'missing' })
+      release = () => cb(null, w)
+      // held until the provider is removed
+    }
+  }))
+  const waiting = expectReject(sftp.listRemote('sf-missing', '/home'), 'missing')
+  ok(await waitFor(() => typeof release === 'function', 1000), 'the open is in flight')
+  sftp.registerSftpClientProvider(() => undefined)
+  release()
+  const r = await waiting
+  const baseline = await expectReject(sftp.listRemote('sf-gone-baseline', '/home'), 'baseline')
+  ok(r.rejected, 'the awaiting caller rejects after the session disappears')
+  ok(r.message === baseline.message, `the error is the session-gone one (${r.message})`)
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'missing').length === 1, 'the wrapper from the vanished session was ended')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+}
+
+console.log('a transport failure evicts only its own wrapper, not a healthy cached one')
+{
+  reset(() => 'ok')
+  sftp.closeSftp('sf-evict')
+  const healthy = makeWrapper()
+  const failed = makeWrapper()
+  healthy.end = () => calls.push({ op: 'end', target: 'healthy' })
+  failed.end = () => calls.push({ op: 'end', target: 'failed' })
+  let phase = 0
+  let failRead
+  failed.readdir = (p, cb) => {
+    calls.push({ op: 'readdir', args: [p] })
+    failRead = (err) => cb(err)
+  }
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = phase === 0 ? failed : healthy
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+  const pending = sftp.listRemote('sf-evict', '/home')
+  ok(await waitFor(() => typeof failRead === 'function', 1000), 'the first operation holds the failed wrapper')
+  // The cache moves on to a different, healthy channel before the old op fails.
+  sftp.closeSftp('sf-evict')
+  phase = 1
+  const healthyResult = await expectReject(sftp.listRemote('sf-evict', '/home'), 'healthy')
+  ok(!healthyResult.rejected, 'the healthy channel serves a separate operation')
+  ok(openedChannels.length === 2, `two wrappers were opened (${openedChannels.length})`)
+  failRead(new Error('ECONNRESET'))
+  const retried = await expectReject(pending, 'pending')
+  ok(!retried.rejected, 'the failed operation retried on the healthy cached wrapper')
+  ok(openedChannels.length === 2, 'the retry did not open a third channel')
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'failed').length === 1, 'the failed wrapper was evicted')
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'healthy').length === 0, 'the healthy wrapper was never ended')
+  const before = openedChannels.length
+  const final = await expectReject(sftp.listRemote('sf-evict', '/home'), 'final')
+  ok(!final.rejected && openedChannels.length === before, 'the healthy wrapper is still cached after the retry')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+}
+
 // ---- 6. the budgets are the documented ones --------------------------------
 console.log('default budgets are sane relative to each other')
 {
@@ -527,7 +750,9 @@ console.log('[upload handle cleanup]')
     return 'ok'
   })
   // The provider registered earlier in this file is replaced by later cases,
-  // so re-register one that hands out a fresh fake wrapper.
+  // so re-register one that hands out a fresh fake wrapper. The session id here
+  // is unique, so close any channel left cached by an earlier case.
+  sftp.closeSftp('s-cleanup')
   sftp.registerSftpClientProvider(() => ({
     sftp: (cb) => {
       const w = makeWrapper()

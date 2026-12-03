@@ -115,6 +115,24 @@ export function grantPickedFiles(paths: unknown): void {
   }
 }
 
+/**
+ * Whether a request for the configured background image may be served. Both
+ * paths go through grantedPaths.readSource, so each must resolve to an existing
+ * regular file that the user picked in a dialog (or that was re-granted at
+ * startup from settings on disk) — a renderer that can write settings must not
+ * gain an arbitrary-file read by pointing `terminal.backgroundImage` somewhere
+ * else. Both sides are compared as real paths (folded for case on Windows), so
+ * a differently-spelled request for the same file is still served while a
+ * different file behind a symlink or short name is refused. The returned string
+ * is the resolved path to open, never the caller's spelling.
+ */
+export function serveBackgroundImage(requested: unknown, configured: unknown): string | null {
+  const granted = grantedPaths.readSource(configured)
+  if (granted === null) return null
+  const asked = grantedPaths.readSource(requested)
+  return asked !== null && fold(asked) === fold(granted) ? granted : null
+}
+
 /** Grant the directory a native "open directory" dialog just returned. */
 export function grantPickedDirectory(dir: unknown): void {
   const real = realDir(dir)

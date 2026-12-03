@@ -65,6 +65,7 @@ const BUNDLES = [
   // Channel-name constants, so a test can name channels instead of inlining
   // string literals that would silently drift from src/shared/ipc.ts.
   { entry: 'src/shared/ipc.ts', out: 'tests/.ipc-channels.cjs' },
+  { entry: 'src/shared/i18n/index.ts', out: 'tests/.i18n.cjs' },
   // zmodem.js stays bundled (NOT external) — the test drives a second in-process
   // Sentry from the same library.
   { entry: 'src/main/zmodem.ts', out: 'tests/.zmodem-e2e.cjs', external: ['ssh2'] },

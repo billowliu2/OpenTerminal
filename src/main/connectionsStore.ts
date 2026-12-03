@@ -8,13 +8,15 @@
  *
  * When safeStorage is unavailable (e.g. during headless dev) the plaintext
  * secret is base64'd and prefixed with `plain:` so the record stays
- * serialisable — a dev-only fallback surfaced via console.warn.
+ * serialisable — only in unpackaged builds; a packaged build throws instead of
+ * writing a recoverable secret. Warnings are surfaced via console.warn.
  */
 
-import { safeStorage } from 'electron'
+import { app, safeStorage } from 'electron'
 import { randomUUID } from 'crypto'
 import { copyFileSync, existsSync, readFileSync } from 'fs'
 import type { SshAuthMethod, SshConnection, SshConnectionInput } from '../shared/connections'
+import { t } from '../shared/i18n'
 import { writeJson } from './store'
 
 const ENC_SUFFIX = '_enc'
@@ -95,6 +97,9 @@ const PUBLIC_KEYS = [
 function encrypt(plain: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     return safeStorage.encryptString(plain).toString('base64')
+  }
+  if (app.isPackaged) {
+    throw new Error(t('main.connections.encryptUnavailable'))
   }
   // Dev fallback: no OS keychain, store a reversible base64 marker so the
   // field still round-trips through JSON.

@@ -19,7 +19,9 @@
  *     of a sentence is not underlined. Brackets, quotes and whitespace cannot
  *     appear inside the body at all;
  *   - ranges never overlap: `http://localhost:5000` also matches the bare-host
- *     pattern, and the longer, scheme-carrying match wins;
+ *     pattern, and the longer, scheme-carrying match wins even for a staggered
+ *     overlap (the built-in regexes only produce nested ones, but the de-dup
+ *     holds the invariant generally);
  *   - the body is greedy up to the next whitespace, so `http://a/http://b` is
  *     one link — a documented limitation, not an accident to be "fixed" here.
  *

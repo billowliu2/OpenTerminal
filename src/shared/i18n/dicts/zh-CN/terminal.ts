@@ -20,7 +20,8 @@ const terminal: Record<string, string> = {
   'terminal.paste.noPrompt': '本次会话不再提示',
   'terminal.paste.disableDetection': '关闭后续粘贴检测',
   'terminal.paste.hint': '可在通用终端设置中重新开启或切换检测策略。',
-  'terminal.dead.message': '进程已退出 (代码 {code})'
+  'terminal.dead.message': '进程已退出 (代码 {code})',
+  'terminal.dead.unknownCode': '未知'
 }
 
 export default terminal

@@ -257,6 +257,60 @@ ok(!threw && listed.length === 0, 'an unreadable file (EISDIR) loads as empty in
 ok(!existsSync(join(dirCase, 'connections.json.bak')), 'and a backup that cannot be made leaves no litter')
 rmSync(dirCase, { recursive: true, force: true })
 
+const stub = require_('./electron-stub.cjs')
+const { __setPackaged, safeStorage } = stub
+__setPackaged(false)
+ok(stub.app.isPackaged === false, 'stub starts unpackaged (dev fallback)')
+
+// ---- 8. packaged builds refuse the plaintext secret fallback -----------------
+// encrypt() throws before save(list) runs, so neither a new record nor a change
+// to an existing one may touch connections.json.
+{
+  const packagedFile = join(userData, 'packaged.json')
+  const packaged = new mod.ConnectionsStore(packagedFile)
+  const newConn = () => ({
+    name: 'packaged',
+    host: 'h',
+    port: 22,
+    username: 'u',
+    auth: 'password',
+    askPasswordAtConnect: false,
+    askPassphraseAtConnect: false,
+    keepaliveIntervalSec: 0,
+    password: 's3cret'
+  })
+  __setPackaged(true)
+  let message = ''
+  try {
+    packaged.saveConnection(newConn())
+  } catch (err) {
+    message = err instanceof Error ? err.message : ''
+  }
+  ok(message.includes('密钥链'), `a packaged save with a password throws with the localized message (got '${message}')`)
+  ok(!existsSync(packagedFile), 'and nothing is written to disk')
+
+  // Seed the record while unpackaged, then try to overwrite its secret while
+  // packaged: the original bytes must survive unchanged.
+  __setPackaged(false)
+  const seeded = packaged.saveConnection(newConn())
+  const before = readFileSync(packagedFile, 'utf8')
+  __setPackaged(true)
+  threw = false
+  try {
+    packaged.saveConnection({ ...newConn(), id: seeded.id, password: 'different' })
+  } catch {
+    threw = true
+  }
+  ok(threw, 'a packaged update with a password also throws')
+  ok(readFileSync(packagedFile, 'utf8') === before, 'the stored list on disk is unchanged')
+  // A save with no secret does not go through encrypt() at all.
+  const noSecret = { ...newConn(), password: undefined }
+  const okay = packaged.saveConnection({ ...noSecret, id: seeded.id, name: 'renamed' })
+  ok(okay.name === 'renamed', 'a packaged save without a secret still works')
+  __setPackaged(false)
+  ok(safeStorage.isEncryptionAvailable() === false, 'stub still reports no keychain for the dev fallback')
+}
+
 // All stores wrote into temp dirs; drop them so repeated runs do not litter.
 rmSync(userData, { recursive: true, force: true })
 

@@ -63,8 +63,27 @@ export interface ZmodemDeps {
    * active.
    */
   toTerminal(sessionId: string, data: Buffer): void
-  /** Write bytes out to the ssh stream (zmodem frames + CAN abort sequence). */
-  writeStream(sessionId: string, data: Buffer): void
+  /**
+   * Write bytes out to the ssh stream (zmodem frames + CAN abort sequence).
+   * Returns the stream.write() acceptance: false (or a thrown error / vanished
+   * session) means the octets only sit in ssh2's unbounded channel queue, so
+   * sendOneFile must stop reading until 'drain' instead of reporting progress
+   * for bytes the link has not taken. Non-boolean results (legacy injectors)
+   * count as accepted.
+   */
+  writeStream(sessionId: string, data: Buffer): boolean | void
+  /**
+   * Backpressure over the ssh stream that CARRIES our sent frames. pty.ts owns
+   * that channel and injects this, mirroring pauseSource/resumeSource (which
+   * stop the bytes FEEDING the sentry on the receive side): when writeStream
+   * reports a backed-up stream, the send loop stays paused until this fires.
+   *
+   * Returns an unsubscribe; the engine must release it on teardown, where the
+   * 'drain' may never come. Optional for the same reason pauseSource is: a
+   * harness with no real stream must still run — without it the loop keeps
+   * reading as before (progress counts every chunk, queue may grow).
+   */
+  onDrain?(sessionId: string, cb: () => void): () => void
   /**
    * Backpressure over the ssh stream that FEEDS this session's sentry. pty.ts
    * owns that channel and injects these two, mirroring writeStream: the engine
@@ -107,18 +126,27 @@ interface Engine {
   offerTimer: NodeJS.Timeout | null
   stallTimer: NodeJS.Timeout | null
   receiveStream: Writable | null
-  /**
-   * Octets the current file's sink ACCEPTED. A write that only landed in the
-   * WriteStream's own queue (write() returned false) is not counted here until
-   * the queue drains — see pendingBytes and the receive on_input.
+  /** Mirror of receiveStream: the local file we are currently uploading. */
+  sendStream: ReturnType<typeof createReadStream> | null
+  /** Octets the current file's sink ACCEPTED. A write that only landed in the
+   *  WriteStream's or ssh channel's queue (write() returned false) is not
+   *  counted here until it drains — see pendingBytes and the on_input/send paths.
    */
   bytes: number
   /** Octets handed to a backed-up sink; folded into `bytes` on drain/teardown. */
   pendingBytes: number
   /** True while the source is paused because the sink is over its highWaterMark. */
   sourcePaused: boolean
+  /** True while sendOneFile is parked on the ssh channel's 'drain'. */
+  waitingDrain: boolean
+  /** Teardown releases the drain wait through this, then clears it. */
+  releaseDrain: (() => void) | null
   /** One-shot: the injector supplied no pauseSource, so the pause is a no-op. */
   warnedNoSource: boolean
+  /** Acceptance of the most recent write(s) to the ssh channel (false once any write was refused). */
+  lastWriteAccepted: boolean
+  /** Teardown settles the outer send-file promise so a destroyed source cannot hang runSend. */
+  cancelSend: (() => void) | null
   totalBytes: number
 }
 
@@ -184,10 +212,32 @@ function emitDone(engine: Engine, ok: boolean, message?: string): void {
   }
 }
 
-/**
- * End-of-session / cancel / error common path: stop suppressing the terminal
- * data plane, drop timers, release streams, and emit the terminal events once.
- */
+/** Unblock a parked send loop when the ssh channel drains or teardown releases it. */
+function releaseSendDrain(engine: Engine): void {
+  const release = engine.releaseDrain
+  engine.releaseDrain = null
+  if (!release) return
+  // Teardown sets active=false first; the callback then settles the send loop
+  // without resuming the file stream or counting waiting bytes as progress.
+  try {
+    release()
+  } catch {
+    // never crash the event loop from a teardown
+  }
+}
+
+function releaseSendStream(engine: Engine): void {
+  const stream = engine.sendStream
+  engine.sendStream = null
+  if (stream && !stream.destroyed) {
+    try {
+      stream.destroy()
+    } catch {
+      // already closed
+    }
+  }
+}
+
 function finalize(
   engine: Engine,
   ok: boolean,
@@ -203,6 +253,15 @@ function finalize(
   // A pause must never outlive its transfer: the 'drain' that would lift it may
   // still be queued, or may never come at all once the sink is ending here.
   releaseSource(engine)
+  releaseSendDrain(engine)
+  releaseSendStream(engine)
+  if (engine.cancelSend) {
+    const cancel = engine.cancelSend
+    engine.cancelSend = null
+    // A destroyed source may not emit 'end'; settle the outer promise so a
+    // teardown never leaves runSend() pending forever.
+    cancel()
+  }
   const stream = engine.receiveStream
   engine.receiveStream = null
   // Clear the slot *before* end(): an errored/destroyed sink must not be ended
@@ -319,9 +378,16 @@ function wireSession(engine: Engine): void {
   if (!session) return
   const sendToPeer = (octets: number[]): void => {
     try {
-      engine.deps.writeStream(engine.id, Buffer.from(octets))
+      // undefined (legacy injector) counts as accepted; false is recorded so
+      // sendOneFile can stop reading until the ssh channel drains. A chunk may
+      // emit several frames (header + data), so once one is refused the whole
+      // chunk stays refused until sendOneFile consumes and resets the flag.
+      if (engine.deps.writeStream(engine.id, Buffer.from(octets)) === false) {
+        engine.lastWriteAccepted = false
+      }
     } catch {
       // stream gone mid-transfer
+      engine.lastWriteAccepted = false
     }
   }
   session.set_sender(sendToPeer)
@@ -345,6 +411,9 @@ async function sendOneFile(
     mode: undefined
   })
   if (!xfer) return // receiver skipped the file
+  engine.pendingBytes = 0
+  engine.waitingDrain = false
+  engine.releaseDrain = null
   // Forced: a file boundary must always be visible even if the previous chunk
   // just consumed the throttle window.
   emitProgressThrottled(
@@ -355,17 +424,32 @@ async function sendOneFile(
 
   await new Promise<void>((resolve, reject) => {
     const rs = createReadStream(file.path)
-    rs.on('data', (chunk: string | Buffer) => {
-      rs.pause()
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      try {
-        xfer.send(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
-      } catch (err) {
+    engine.sendStream = rs
+    let settled = false
+    const settle = (err?: unknown): void => {
+      if (settled) return
+      settled = true
+      if (engine.sendStream === rs) engine.sendStream = null
+      engine.releaseDrain = null
+      engine.waitingDrain = false
+      engine.cancelSend = null
+      if (err) reject(err instanceof Error ? err : new Error(t('main.zmodem.sendFailed')))
+      else resolve()
+    }
+    engine.cancelSend = () => settle() // teardown already emitted the terminal events
+
+    // Serialize chunk handling so 'end' can never call xfer.end() while a chunk
+    // is still parked on a backed-up ssh channel.
+    let chain = Promise.resolve()
+    const enqueue = (work: () => Promise<void> | void): void => {
+      chain = chain.then(work).catch((err: unknown) => {
         rs.destroy()
-        reject(err instanceof Error ? err : new Error(t('main.zmodem.sendFailed')))
-        return
-      }
-      engine.bytes += buf.length
+        settle(err)
+      })
+    }
+
+    const accept = (n: number): void => {
+      engine.bytes += n
       emitProgressThrottled(engine, {
         file: file.name,
         bytes: engine.bytes,
@@ -373,15 +457,83 @@ async function sendOneFile(
       })
       // Not throttled: the stall watchdog measures byte progress, not UI events.
       touchActivity(engine)
-      rs.resume()
+    }
+
+    const waitForDrain = (): Promise<void> =>
+      new Promise<void>((wake) => {
+        let unsubscribe: (() => void) | null = null
+        let woken = false
+        const wakeOnce = (): void => {
+          if (woken) return
+          woken = true
+          engine.releaseDrain = null
+          engine.waitingDrain = false
+          if (unsubscribe) {
+            try {
+              unsubscribe()
+            } catch {
+              // the stream may already be gone
+            }
+          }
+          wake()
+        }
+        engine.releaseDrain = wakeOnce
+        try {
+          unsubscribe = engine.deps.onDrain?.(engine.id, wakeOnce) ?? null
+        } catch {
+          // stream gone mid-transfer: teardown will release the wait
+        }
+      })
+
+    rs.on('data', (chunk: string | Buffer) => {
+      // A paused source may still have a queued 'data' event; an in-flight wait
+      // must never start a second read or interleave two file chunks.
+      if (settled || engine.waitingDrain) return
+      rs.pause()
+      enqueue(async () => {
+        if (!engine.active || settled) return
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        engine.lastWriteAccepted = true
+        try {
+          xfer.send(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
+        } catch (err) {
+          settle(err)
+          return
+        }
+        if (engine.lastWriteAccepted) {
+          accept(buf.length)
+          rs.resume()
+          return
+        }
+        if (!engine.deps.onDrain) {
+          // Legacy injector with no drain hook: keep the old unbounded behavior.
+          accept(buf.length)
+          rs.resume()
+          return
+        }
+        // ssh2's channel queue is over its highWaterMark: these octets have not
+        // reached the peer. Park the read stream, do NOT touchActivity (a stalled
+        // link must still trip the watchdog), and count them only on drain.
+        engine.pendingBytes += buf.length
+        engine.waitingDrain = true
+        await waitForDrain()
+        if (!engine.active || settled) return // teardown: no resume, no end()
+        accept(engine.pendingBytes)
+        engine.pendingBytes = 0
+        rs.resume()
+      })
     })
     rs.on('end', () => {
-      xfer
-        .end()
-        .then(() => resolve())
-        .catch(reject)
+      enqueue(async () => {
+        if (!engine.active || settled) return
+        await xfer.end()
+        settle()
+      })
     })
-    rs.on('error', reject)
+    rs.on('error', (err: Error) => {
+      if (engine.sendStream === rs) engine.sendStream = null
+      settle(err)
+    })
   })
 }
 
@@ -560,6 +712,11 @@ export function attachZmodem(sessionId: string, deps: ZmodemDeps): void {
         engine.dir = null
         engine.session = null
         engine.receiveStream = null
+        engine.sendStream = null
+        engine.pendingBytes = 0
+        engine.waitingDrain = false
+        engine.releaseDrain = null
+        engine.lastWriteAccepted = true
         engine.bytes = 0
         engine.totalBytes = 0
         engine.transferId = `zm-${sessionId}`
@@ -596,9 +753,14 @@ export function attachZmodem(sessionId: string, deps: ZmodemDeps): void {
       },
       sender: (octets: number[]) => {
         try {
-          deps.writeStream(sessionId, Buffer.from(octets))
+          // The sentry-level sender carries handshake/abort frames; its result
+          // matters only for the next send loop's bookkeeping.
+          if (deps.writeStream(sessionId, Buffer.from(octets)) === false) {
+            engine.lastWriteAccepted = false
+          }
         } catch {
           // stream gone mid-transfer
+          engine.lastWriteAccepted = false
         }
       }
     }),
@@ -616,10 +778,15 @@ export function attachZmodem(sessionId: string, deps: ZmodemDeps): void {
     offerTimer: null,
     stallTimer: null,
     receiveStream: null,
+    sendStream: null,
     bytes: 0,
     pendingBytes: 0,
     sourcePaused: false,
+    waitingDrain: false,
+    releaseDrain: null,
     warnedNoSource: false,
+    lastWriteAccepted: true,
+    cancelSend: null,
     totalBytes: 0
   }
   engines.set(sessionId, engine)
@@ -786,6 +953,13 @@ export function detachZmodem(sessionId: string): void {
   // never be lifted (finalize already released the active one; this covers the
   // path where it was not active).
   releaseSource(engine)
+  releaseSendDrain(engine)
+  releaseSendStream(engine)
+  if (engine.cancelSend) {
+    const cancel = engine.cancelSend
+    engine.cancelSend = null
+    cancel()
+  }
   engine.active = false
   cancelTimers(engine)
   const stream = engine.receiveStream

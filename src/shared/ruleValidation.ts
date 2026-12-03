@@ -185,6 +185,13 @@ export function proofMatches(
  * proof that matches pattern, flags, probe version and runtime exactly the rule
  * does not run — except a hit on the built-in whitelist, which a caller may
  * supply (the highlight engine passes one; link rules pass none).
+ *
+ * Missing, stale, malformed and imported proofs therefore fail closed. A
+ * `passed` proof that matches all four fields is trusted as the validator's own
+ * record, without re-running the probe on every use. The local settings file is
+ * thus part of the trusted boundary: whoever can edit it can forge a matching
+ * proof. The gate protects against accidental patterns, foreign builds and
+ * imported rules — not against the file's owner.
  */
 export function validationAllows(
   pattern: string,

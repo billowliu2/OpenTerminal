@@ -20,7 +20,8 @@ const terminal: Record<string, string> = {
   'terminal.paste.noPrompt': 'このセッションでは表示しない',
   'terminal.paste.disableDetection': '今後の貼り付けチェックを無効にする',
   'terminal.paste.hint': '一般のターミナル設定で再度有効にするか、検出ポリシーを変更できます。',
-  'terminal.dead.message': 'プロセスが終了しました (コード {code})'
+  'terminal.dead.message': 'プロセスが終了しました (コード {code})',
+  'terminal.dead.unknownCode': '不明'
 }
 
 export default terminal

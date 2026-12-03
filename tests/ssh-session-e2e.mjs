@@ -134,6 +134,41 @@ if (!openResult?.id) fail('openSession did not resolve with an id')
 console.log(`[e2e] session open: ${openResult.id}`)
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// ---- 3a. Local PTY exit diagnostics ------------------------------------------
+// A logger that throws must not interrupt the real exit broadcast or cleanup.
+const ok = (condition, message) => {
+  if (!condition) fail(message)
+  console.log(`[e2e] ${message}`)
+}
+const lifecycleLogs = []
+require_('./electron-stub.cjs').__setWindows([{
+  isDestroyed: () => false,
+  webContents: { send: (channel, payload) => events.push({ channel, payload }) }
+}])
+sessionLayer.registerLogHooks(
+  () => {},
+  () => {},
+  (line) => {
+    lifecycleLogs.push(line)
+    throw new Error('diagnostic sink failed')
+  }
+)
+const localOwner = 97531
+const localShell = process.platform === 'win32' ? process.env.ComSpec : (process.env.SHELL ?? '/bin/bash')
+const localArgs = process.platform === 'win32' ? ['/d'] : []
+const local = sessionLayer.createPty({ shell: localShell, shellArgs: localArgs, cwd: process.cwd() }, localOwner)
+await wait(250)
+sessionLayer.killPtysByOwner(localOwner)
+for (let i = 0; i < 50 && !events.some((e) => e.channel === 'pty:exit' && e.payload?.id === local.id); i++) await wait(100)
+const localExit = events.find((e) => e.channel === 'pty:exit' && e.payload?.id === local.id)
+ok(Boolean(localExit), 'a local PTY still broadcasts its exit when the diagnostic sink throws')
+ok(lifecycleLogs.some((line) => line.includes('renderer-gone')), 'owner teardown is recorded as renderer-gone')
+const localExitLog = lifecycleLogs.find((line) => line.includes('local') && line.includes(local.id.slice(0, 8)))
+ok(Boolean(localExitLog), 'the local exit log names the session kind and a short id')
+ok(/code=-?\d+/.test(localExitLog ?? ''), 'the local exit log carries the real numeric exit code')
+ok(localExit?.payload?.exitCode !== undefined, 'the local exit event retains its exit-code field')
+console.log('[e2e] local PTY termination diagnostics ok')
 const seenData = (needle) =>
   events.some((e) => e.channel === 'pty:data' && typeof e.payload?.data === 'string' && e.payload.data.includes(needle))
 
