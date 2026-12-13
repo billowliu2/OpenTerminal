@@ -404,13 +404,38 @@ async function sendOneFile(
   session: Zmodem.SendSession,
   file: { path: string; name: string; size: number; mtimeMs: number }
 ): Promise<void> {
-  const xfer = await session.send_offer({
-    name: file.name,
-    size: file.size,
-    mtime: new Date(file.mtimeMs),
-    mode: undefined
-  })
-  if (!xfer) return // receiver skipped the file
+  // Guard at the CALLER, never inside sendToPeer: finalize() sets active=false
+  // first and then relies on the sender to carry session.abort()'s cancel
+  // sequence to the peer. After teardown nothing may open a new file, let
+  // alone a ReadStream that could park forever.
+  if (!engine.active) return
+  // The offer promise only settles on the peer's ZRPOS/ZSKIP, and a teardown
+  // cannot deliver either: abort() makes every later consume() throw, so the
+  // handler would never fire. Register a canceller BEFORE awaiting so finalize()
+  // can reject the wait; once the offer resolves it is rebound to the file-phase
+  // settle() below.
+  let cancelOffer: (() => void) | null = null
+  engine.cancelSend = () => cancelOffer?.()
+  let xfer: Zmodem.Transfer | undefined
+  try {
+    xfer = await Promise.race([
+      session.send_offer({
+        name: file.name,
+        size: file.size,
+        mtime: new Date(file.mtimeMs),
+        mode: undefined
+      }),
+      new Promise<never>((_, reject) => {
+        cancelOffer = () => reject(new Error(t('main.zmodem.sessionClosed')))
+      })
+    ])
+  } finally {
+    cancelOffer = null
+  }
+  if (!xfer) {
+    engine.cancelSend = null
+    return // receiver skipped the file
+  }
   engine.pendingBytes = 0
   engine.waitingDrain = false
   engine.releaseDrain = null
@@ -430,7 +455,10 @@ async function sendOneFile(
       if (settled) return
       settled = true
       if (engine.sendStream === rs) engine.sendStream = null
-      engine.releaseDrain = null
+      // A read error while parked must also lift the parked once('drain')
+      // listener, not just forget the callback: releaseSendDrain calls it, and
+      // the code after `await waitForDrain()` bails out on `settled`.
+      releaseSendDrain(engine)
       engine.waitingDrain = false
       engine.cancelSend = null
       if (err) reject(err instanceof Error ? err : new Error(t('main.zmodem.sendFailed')))
@@ -554,6 +582,9 @@ async function runSend(engine: Engine, paths: string[]): Promise<void> {
     engine.totalBytes = files.reduce((acc, f) => acc + f.size, 0)
 
     for (const f of files) {
+      // A teardown between files (detach, watchdog, peer abort) ends the loop;
+      // sendOneFile would otherwise offer the next file to a dead session.
+      if (!engine.active) return
       emitProgressThrottled(
         engine,
         { file: f.name, bytes: engine.bytes, totalBytes: engine.totalBytes },
@@ -568,6 +599,10 @@ async function runSend(engine: Engine, paths: string[]): Promise<void> {
       { file: '', bytes: engine.totalBytes, totalBytes: engine.totalBytes },
       true
     )
+    // A peer OVER_AND_OUT fires session_end -> finalize(ok=true) WITHOUT abort(),
+    // so the sender is still live here: close() would write a ZFIN into the
+    // stream and return a promise that never settles. Stop before that.
+    if (!engine.active) return
     // Final state + ZMODEM_DONE come from the session_end event fired by close().
     await session.close()
   } catch (err) {
@@ -716,6 +751,7 @@ export function attachZmodem(sessionId: string, deps: ZmodemDeps): void {
         engine.pendingBytes = 0
         engine.waitingDrain = false
         engine.releaseDrain = null
+        engine.cancelSend = null
         engine.lastWriteAccepted = true
         engine.bytes = 0
         engine.totalBytes = 0
@@ -851,6 +887,24 @@ export function feedZmodem(sessionId: string, data: Buffer): void {
 /** Whether a zmodem transfer is active (pty.ts suppresses user writes while true). */
 export function isZmodemActive(sessionId: string): boolean {
   return current(sessionId)?.active ?? false
+}
+
+/**
+ * Test seam: the send loop's own byte accounting. The broadcast stream cannot
+ * express it while the source is parked — emitProgressThrottled drops events
+ * inside a 150ms window, so a chunk counted up front may never be broadcast
+ * before the transfer ends. Read-only; production has no caller.
+ */
+export function getZmodemSendState(
+  sessionId: string
+): { bytes: number; pendingBytes: number; waitingDrain: boolean } | null {
+  const engine = current(sessionId)
+  if (!engine) return null
+  return {
+    bytes: engine.bytes,
+    pendingBytes: engine.pendingBytes,
+    waitingDrain: engine.waitingDrain
+  }
 }
 
 /**

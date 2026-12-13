@@ -20,8 +20,10 @@
  *     appear inside the body at all;
  *   - ranges never overlap: `http://localhost:5000` also matches the bare-host
  *     pattern, and the longer, scheme-carrying match wins even for a staggered
- *     overlap (the built-in regexes only produce nested ones, but the de-dup
- *     holds the invariant generally);
+ *     overlap. The built-in regexes DO produce staggered overlaps, not only
+ *     nested ones: `www.a.http://ba.com` matches `www.` over [0,10) and
+ *     `http://` over [6,19), so a start-first sort would have kept the bogus
+ *     `www.a.http` — the longest-wins sort keeps the real URL;
  *   - the body is greedy up to the next whitespace, so `http://a/http://b` is
  *     one link — a documented limitation, not an accident to be "fixed" here.
  *
@@ -107,7 +109,11 @@ table('overlapping matches collapse to the longest one', [
     [0, 14, 'http://localhost:3000'],
     [15, 36, 'http://localhost:3000']
   ]],
-  ['http://127.0.0.1:8080/x', [[0, 23, 'http://127.0.0.1:8080/x']]]
+  ['http://127.0.0.1:8080/x', [[0, 23, 'http://127.0.0.1:8080/x']]],
+  // Staggered (not nested) overlap between the www. and scheme patterns: the
+  // earlier, shorter www. span must not evict the real URL that starts inside it.
+  ['www.a.http://ba.com', [[6, 19, 'http://ba.com']]],
+  ['see www.a.http://ba.com/x now', [[10, 25, 'http://ba.com/x']]]
 ])
 
 table('ftp is recognised as a scheme of its own', [

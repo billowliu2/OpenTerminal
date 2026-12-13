@@ -23,7 +23,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 ## 凭据
 
 `.env`（已 gitignore）：`GIT_TOKEN`（Gitea）、`GH_TOKEN`（GitHub）；git 推送经 credential helper 用该令牌。
-- 打包版 safeStorage 不可用时拒绝保存密钥（抛错），`plain:` 兜底仅限非打包版。
+- 打包版 safeStorage 不可用时拒绝保存密钥（抛错），`plain:` 兜底仅限非打包版。加载时**打包版 + keychain 可用**会把遗留 `plain:` 字段重加密回写（`connectionsStore.ts` 的 `migratePlainSecrets`，在 `load()` 里，读不因写失败而失败）；keychain 不可用只 `appLog` 告警一次、记录保持可读。
 
 ## 发布新版本
 
@@ -44,7 +44,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - 落盘 `<userData>/logs/app-YYYY-MM-DD.log`（本地日期），保留 7 天（今天 + 前 7 天；启动清扫一次 + 每 24h unref 定时器再扫，长开机跨午夜也会清），只动 `app-*.log` 命名匹配的文件；会话录制日志是用户文件，永远不走这里
 - 开关 `settings.system.diagnosticLog`（默认开）；关闭 = 什么都不记，但保留期清扫照常（只删不写）
 - `appLog()` 走异步串行队列、失败静默、单行 2000 字符 —— **日志永远不能搞挂应用本身**
-- 会话退出日志：`session termination ... reason=renderer-request|renderer-gone|app-quit` = 用户关面板 / 渲染进程销毁清理 / 应用退出清理；`session exit kind=local|ssh ... code=... signal=...` = 主进程收到真实退出事件（缺失退出码记 `unknown`，界面显示「未知」，不伪造为 0）。id 只留前 8 位，诊断回调抛错不得影响清理与广播
+- 会话退出日志：`session termination ... reason=renderer-request|renderer-gone|app-quit` = 用户关面板 / 渲染进程销毁清理 / 应用退出清理（**只对还活着的会话写**：`killSession` 的清理照跑，但终止记录移到 `if (!session) return` 之后，已死/未注册的 id 不再写假记录）；`session exit kind=local|ssh ... code=... signal=...` = 主进程收到真实退出事件（缺失退出码记 `unknown`，界面显示「未知」，不伪造为 0）。**负退出码同样记 `unknown`**：本地 `-1`（ConPTY 连接失败）与 NTSTATUS 负码（如 `kill()` 的 `-1073741510`）都过 `normalizeExitCode` 的负数排除；`signal` 走独立 `formatSignal`（数字原样 / `^SIG[A-Z0-9]+$` 原样 / 其余 `unknown`），别拿它走 `normalizeExitCode`。id 只留前 8 位，诊断回调抛错不得影响清理与广播
 - 排障口径：`[main] event loop stalled` = 主进程阻塞；`renderer long task` = 渲染层真实长任务；`scheduler delay/unclassified` 只证明计时器迟到，**不是**卡死证据；再对照 `PERF fit` / `PERF write` / `PERF renderer` 判断 reflow、xterm 积压还是 WebGL 生命周期。所有字段是元数据，绝不含终端内容
 - PERF 时间线只观测不改变执行行为；日志落盘时间是恢复时刻，行内 `window`/`est` 才是故障区间；`PERF fit` 超 `FIT_SLOW_LOG_MS=200` 才记且每 pane 30s 限频（带 suppressed=N），fit/write/webgl 共享每分钟 5 行预算，严重看门狗报告 urgent 不受预算吞掉
 
@@ -107,9 +107,11 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - `FilePanel` 虚拟化：行高/字号单一数据源在 `FilePanel.tsx`（`BASE_ROW_HEIGHT=26` × scale 0.8–1.8，`localStorage: openterminal.sftpFontScale`，写成 CSS 变量 `--sftp-row-h`/`--sftp-fs`/`--sftp-fs-meta`/`--sftp-scale`），`sftp.css` 只消费变量、不得写死行高字号；`box-sizing: border-box` 是有意的；**antd Dropdown 会把 `ant-dropdown-trigger` 类克隆到子元素本身，禁止写 `.xxx .ant-dropdown-trigger` 后代选择器**（特异性会顶掉 `display: grid`）；行与滚动容器各挂一个 contextMenu Dropdown，容器的 `onContextMenuCapture` 记录「是否点在行内」、`onOpenChange` 据此拒绝打开，防两个菜单叠加
 - 每个 dockview pane 内有 `PanelErrorBoundary`，pane 崩溃只卸载自己
 - **本地路径准入**（`localPathGrants.ts`）：SFTP/ZMODEM 的本地路径必须来自系统对话框授权（进程级内存注册表 + realpath/stat 双重校验）；新增「渲染层构造本地路径传主进程」的调用点必须过这道门，别绕
-- 背景图路径只能来自对话框授权（`serveBackgroundImage` + 启动时对已存值重新授权 + `saveSettings` 拒绝未授权路径），`otimg://` 只服务已授权文件
+- 背景图路径只能来自**背景图专用授权槽**（`grantPickedBackgroundImage` / `readBackgroundSource` / `serveBackgroundImage` + 启动时对已存值重新授权 + `saveSettings` 用同一槽拒绝未授权路径），`otimg://` 只服务该槽内文件。**两个槽刻意不互通**：上传/ZMODEM 授权（`grantPickedFiles`）不算背景授权，背景授权也不会让文件变成上传读源 —— `pickBackgroundImage`（图片对话框）只写背景槽，别图省事复用 `pickFiles`
 - `keyPath`（SSH 私钥）：realpath → stat → 普通文件且 ≤1MB 才读；`src/shared/reservedAccelerators.ts` 是设置录制器与主进程 `applyGlobalShortcut` **共用**的保留键表，加新全局快捷键两边自动一致
-- SFTP 操作有 per-op 超时（`bounded()`：元数据 30s / 传输块 60s / open 10s），超时驱逐半死通道并重试一次；`setSftpTimeouts`/`setUpdateTimeouts` 是测试缝，生产无调用者，别接设置项
+- SFTP 操作有 per-op 超时（`bounded()`：元数据 30s / 传输块 60s / open 10s），超时驱逐半死通道并重试一次；`setSftpTimeouts`/`setUpdateTimeouts` 是测试缝，生产无调用者，别接设置项；`hasSftpGeneration`/`getZmodemSendState` 同为**只读**测试缝（前者断言世代条目已释放，后者读引擎字节计数 —— 进度广播有 150ms 节流，park 期间从事件流读不到）
+- **SFTP 单飞 + 世代号**（`sftp.ts`）：`sftpOpening` 必须在 await **之前**同步登记，`finally` 用**身份比较**删除（迟到的 open 不能删掉新条目）；`sftpGenerations` 记世代，世代不符或超时后迟到的通道走 `discardOrphanWrapper`（**先挂 `'error'` 监听再 `end()`** —— ssh2 的 `doFatalSFTPError` 会 `sftp.emit('error')`，无人接就是未捕获异常）；`withSftp` 只驱逐**自己**失败的 wrapper；`evictSftp` **不**清 `sftpOpening`（open 在飞时清掉，迟到回调会把半死通道复活）；世代条目由 `maybeReleaseGeneration` 两层释放（`evictSftp` 末尾 `queueMicrotask` + `sftpOf.finally` 重试），条件是「`clientProvider` 已空 + `sftpOpening` 无条目」，两者缺一不可
+- zmodem 发送侧背压字段：`pendingBytes`（被拒的块，drain 后才折进 `bytes`）、`lastWriteAccepted`（任一次写被拒即 false）、`waitingDrain`（`sendOneFile` 正 park 在 `'drain'`）；`accept()` 只在写入被接受或 drain 恢复后调用。teardown 时 `send_offer` 的等待必须可取消（`engine.cancelSend` + `Promise.race`），否则 abort 后迟到 ZRPOS 永不到达、`runSend` 永久 pending
 - `src/main/sftp.ts` 的 3 处超时计时器**刻意不 `unref()`**：离线测试进程依赖它们吊住事件循环，补上 `unref()` 会让 `tests/sftp-timeout.mjs` 以退出码 **13（EXIT=13）** 报 `Detected unsettled top-level await` 失败；`src/main/ssh.ts` 两处与 `src/main/updater.ts` 的定时器则照常 `unref()`，别把 SFTP 的例外"顺手补齐"
 - **PTY_EXIT 一次性广播不重放**：晚绑定的窗格靠 `sessionState()` + `sessionExits`（FIFO 上限 512）补偿；SSH 飞行中连接登记 `pendingOpens`，`killPtysByOwner`/`killAllPtys` 靠它中止握手
 - zmodem 接收路径背压靠 `pauseSource`/`resumeSource` 钩子（fs WriteStream 缓冲无上限）；`touchActivity` 只在写入被接受或 drain 恢复时计数，否则 stall 看门狗会把「堆在缓冲里」当进展；删除路径 ENOENT 一律视为已删成功（重跑必须容忍「目标已消失」）

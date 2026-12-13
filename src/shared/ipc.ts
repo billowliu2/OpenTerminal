@@ -90,6 +90,8 @@ export const Ipc = {
   TRANSFER_PROGRESS: 'transfer:progress',
   DIALOG_PICK_FILES: 'dialog:pickFiles',
   DIALOG_PICK_DIR: 'dialog:pickDirectory',
+  /** renderer -> main: native image dialog for the terminal background; grants the background slot only */
+  DIALOG_PICK_BACKGROUND_IMAGE: 'dialog:pickBackgroundImage',
 
   // ---- commands + logs (M5) ----
   COMMANDS_RECORD: 'commands:record',

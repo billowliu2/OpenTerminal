@@ -14,10 +14,12 @@
  *     outside the granted tree is refused while one pointing inside is not
  *   - a grant is re-checked on every use: a path that has since disappeared
  *     stops being valid
- *   - otimg:// serves only a granted configured file, even when the request
- *     spells the same file differently
+ *   - otimg:// serves only a BACKGROUND-granted configured file, even when the
+ *     request spells the same file differently
+ *   - the two grant slots stay disjoint: a file picked for upload is not
+ *     servable through otimg://, and a background grant is not an upload source
  *   - granting through the wrong dialog (a directory via pickFiles, a file via
- *     pickDirectory) grants nothing
+ *     pickDirectory, a directory via pickBackgroundImage) grants nothing
  *
  * Build: node tests/build-bundles.cjs
  * Run:   node tests/local-path-grants.mjs   (must exit 0)
@@ -51,7 +53,13 @@ if (!existsSync(bundlePath)) {
 }
 
 const require_ = createRequire(import.meta.url)
-const { grantedPaths, grantPickedFiles, grantPickedDirectory, serveBackgroundImage } = require_(bundlePath)
+const {
+  grantedPaths,
+  grantPickedFiles,
+  grantPickedDirectory,
+  grantPickedBackgroundImage,
+  serveBackgroundImage
+} = require_(bundlePath)
 
 let failed = 0
 const ok = (cond, msg) => {
@@ -103,17 +111,41 @@ try {
   ok(grantedPaths.readSource(`${pickedFile}.nope`) === null, 'a missing path is refused')
   ok(grantedPaths.readSource('') === null, 'an empty path is refused')
 
-  console.log('the otimg handler serves only a granted configured file')
+  console.log('the otimg handler serves only a background-granted configured file')
   ok(serveBackgroundImage(pickedFile, '') === null, 'an empty configured path serves nothing')
   ok(serveBackgroundImage(pickedFile, otherFile) === null, 'an un-granted configured path serves nothing')
   ok(serveBackgroundImage(otherFile, pickedFile) === null, 'an un-granted requested path is refused')
+  // The two grant slots are disjoint: pickedFile was granted through pickFiles
+  // above and must stay invisible to the background image handler.
   ok(
-    serveBackgroundImage(pickedFile.toLowerCase(), pickedFile) === realpathSync(pickedFile),
-    'a differently-cased request for the same real file is accepted'
+    serveBackgroundImage(pickedFile, pickedFile) === null,
+    'a file granted only for upload is NOT served as a background image'
+  )
+  ok(serveBackgroundImage(otherFile, otherFile) === null, 'and an un-granted file is not either')
+
+  const bgImage = join(root, 'bg.png')
+  writeFileSync(bgImage, 'img')
+  grantPickedBackgroundImage(bgImage)
+  ok(
+    serveBackgroundImage(bgImage, bgImage) === realpathSync(bgImage),
+    'a background-granted image is served'
+  )
+  ok(
+    grantedPaths.readSource(bgImage) === null,
+    'and the background grant does NOT make it an upload / ZMODEM read source'
+  )
+  // Windows-only property: the grant registry folds case (localPathGrants.ts
+  // `fold`), so a lower-cased spelling of the SAME file is still served. The
+  // project ships Windows only; on a case-sensitive FS this spelling would be
+  // a different file and the request would (correctly) be refused.
+  ok(
+    process.platform !== 'win32' ||
+      serveBackgroundImage(bgImage.toLowerCase(), bgImage) === realpathSync(bgImage),
+    'a differently-cased request for the same real file is accepted (Windows-only: the registry folds case)'
   )
   const vanishedImage = join(root, 'vanished.png')
   writeFileSync(vanishedImage, 'x')
-  grantPickedFiles([vanishedImage])
+  grantPickedBackgroundImage(vanishedImage)
   ok(serveBackgroundImage(vanishedImage, vanishedImage) === realpathSync(vanishedImage), 'granted image is served')
   rmSync(vanishedImage)
   ok(serveBackgroundImage(vanishedImage, vanishedImage) === null, 'a deleted configured file serves nothing')
@@ -175,6 +207,8 @@ try {
   ok(grantedPaths.readSource(otherDir) === null, 'pickFiles of a directory grants no file')
   grantPickedDirectory(pickedFile)
   ok(grantedPaths.readDirectory(pickedFile) === null, 'pickDirectory of a file grants no directory')
+  grantPickedBackgroundImage(otherDir)
+  ok(serveBackgroundImage(otherDir, otherDir) === null, 'pickBackgroundImage of a directory grants no image')
 
   console.log('a grant is re-validated on every use')
   const doomed = join(root, 'doomed')
@@ -191,8 +225,16 @@ try {
   grantPickedFiles([null, 42, {}])
   grantPickedDirectory(undefined)
   grantPickedDirectory('')
+  grantPickedBackgroundImage(undefined)
+  grantPickedBackgroundImage('')
+  grantPickedBackgroundImage([bgImage])
+  grantPickedBackgroundImage(42)
   ok(grantedPaths.readSource(null) === null, 'a null source is refused')
   ok(grantedPaths.readDirectory(undefined) === null, 'an undefined directory is refused')
+  ok(
+    serveBackgroundImage(bgImage, bgImage) === realpathSync(bgImage),
+    'and no junk input revoked an existing background grant'
+  )
   ok(true, 'no junk input threw')
 
   console.log('a dangling symlink must not escape the granted directory')

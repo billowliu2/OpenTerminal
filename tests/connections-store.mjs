@@ -258,7 +258,7 @@ ok(!existsSync(join(dirCase, 'connections.json.bak')), 'and a backup that cannot
 rmSync(dirCase, { recursive: true, force: true })
 
 const stub = require_('./electron-stub.cjs')
-const { __setPackaged, safeStorage } = stub
+const { __setPackaged, __setEncryptionAvailable, safeStorage } = stub
 __setPackaged(false)
 ok(stub.app.isPackaged === false, 'stub starts unpackaged (dev fallback)')
 
@@ -286,7 +286,10 @@ ok(stub.app.isPackaged === false, 'stub starts unpackaged (dev fallback)')
   } catch (err) {
     message = err instanceof Error ? err.message : ''
   }
-  ok(message.includes('密钥链'), `a packaged save with a password throws with the localized message (got '${message}')`)
+  // Compare against the real translation (via the built i18n bundle) instead of
+  // a hard-coded Chinese fragment, so the assertion survives a copy edit.
+  const expectedUnavailable = require_('./.i18n.cjs').tFor('zh-CN', 'main.connections.encryptUnavailable')
+  ok(message === expectedUnavailable, `a packaged save with a password throws with the localized message (got '${message}')`)
   ok(!existsSync(packagedFile), 'and nothing is written to disk')
 
   // Seed the record while unpackaged, then try to overwrite its secret while
@@ -309,6 +312,51 @@ ok(stub.app.isPackaged === false, 'stub starts unpackaged (dev fallback)')
   ok(okay.name === 'renamed', 'a packaged save without a secret still works')
   __setPackaged(false)
   ok(safeStorage.isEncryptionAvailable() === false, 'stub still reports no keychain for the dev fallback')
+}
+
+// ---- 9. plain: secrets are re-encrypted once the OS keychain is available -----
+// encrypt() only ever wrote `plain:` when safeStorage was unavailable, and
+// decrypt() reads that prefix first, so such a record stayed reversible forever
+// — including in a packaged build that CAN reach the keychain. A packaged load
+// must migrate it; without a keychain the record must stay readable and
+// untouched, and no read may throw because of this.
+{
+  const migFile = join(userData, 'migrate.json')
+  const mig = new mod.ConnectionsStore(migFile)
+  __setPackaged(false)
+  const seeded = mig.saveConnection({
+    name: 'migrate',
+    host: 'h',
+    port: 22,
+    username: 'u',
+    auth: 'password',
+    askPasswordAtConnect: false,
+    askPassphraseAtConnect: false,
+    keepaliveIntervalSec: 0,
+    password: 's3cret'
+  })
+  const onDisk = () => JSON.parse(readFileSync(migFile, 'utf8'))[0]
+  ok(onDisk().password_enc.startsWith('plain:'), 'seeded without a keychain -> stored as plain:')
+
+  mig.listConnections()
+  ok(onDisk().password_enc.startsWith('plain:'), 'a load with no keychain leaves the record untouched')
+  ok(mig.getSecret(seeded, 'password') === 's3cret', 'and it stays readable')
+
+  __setEncryptionAvailable(true)
+  __setPackaged(true)
+  mig.listConnections()
+  ok(
+    !onDisk().password_enc.startsWith('plain:'),
+    'a packaged load with a keychain re-encrypts the record on disk'
+  )
+  ok(mig.getSecret(seeded, 'password') === 's3cret', 'and the secret still decrypts after the migration')
+  ok(
+    mig.listConnections()[0].savedAuth.hasPassword === true,
+    'the renderer contract is unchanged by the migration'
+  )
+
+  __setEncryptionAvailable(false)
+  __setPackaged(false)
 }
 
 // All stores wrote into temp dirs; drop them so repeated runs do not litter.

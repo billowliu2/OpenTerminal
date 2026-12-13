@@ -10,11 +10,14 @@ const ok = (condition, message) => {
   if (!condition) failed += 1
 }
 
-console.log('numeric exit codes survive, absent and unusable values become unknown')
+console.log('numeric exit codes survive, absent, unusable and non-status values become unknown')
 for (const [value, expected] of [
   [0, 0],
   [42, 42],
-  [-1073741510, -1073741510],
+  // node-pty on Windows: -1 = the ConPTY connection itself failed, and a
+  // killed pty surfaces the NTSTATUS (0xC000013A). Neither is an exit status.
+  [-1, null],
+  [-1073741510, null],
   [undefined, null],
   [null, null],
   [NaN, null],
@@ -39,6 +42,23 @@ ok(
   sessionTerminationLog('renderer-gone', 'abcdefgh-session-id') ===
     'session termination id=abcdefgh reason=renderer-gone',
   'termination records the cleanup path'
+)
+
+console.log('a signal name is kept verbatim, not flattened into unknown')
+ok(
+  sessionExitLog('ssh', 'abcdefgh-session-id', null, 'SIGTERM') ===
+    'session exit kind=ssh id=abcdefgh code=unknown signal=SIGTERM',
+  "an exit-signal is reported as its name (ssh2's second 'exit' argument)"
+)
+ok(
+  sessionExitLog('ssh', 'abcdefgh-session-id', 1, 'not-a-signal') ===
+    'session exit kind=ssh id=abcdefgh code=1 signal=unknown',
+  'a signal name outside the SIG<NAME> shape is reported as unknown'
+)
+ok(
+  sessionExitLog('local', 'abcdefgh-session-id', 0, 9) ===
+    'session exit kind=local id=abcdefgh code=0 signal=9',
+  'a numeric POSIX signal is still reported as a number'
 )
 
 console.log('the dead-session message never exposes an unresolved placeholder')

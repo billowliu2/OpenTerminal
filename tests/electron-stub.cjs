@@ -15,6 +15,9 @@ const state = (globalThis.__otElectronStub ??= {
   handlers: new Map(),
   userDataPath: process.env.OT_STUB_USERDATA || '',
   isPackaged: false,
+  // Fake keychain: off by default (the documented dev fallback), flipped by
+  // __setEncryptionAvailable so a test can drive the plain: -> encrypted path.
+  encryptionAvailable: false,
   sessions: new Map()
 })
 
@@ -98,7 +101,16 @@ module.exports = {
     showOpenDialog: async () => ({ canceled: true, filePaths: [] })
   },
   safeStorage: {
-    isEncryptionAvailable: () => false
+    isEncryptionAvailable: () => state.encryptionAvailable === true,
+    // Reversible doubles: enough to prove the store round-trips through the
+    // keychain path and that a `plain:` record is really rewritten — not a
+    // simulation of DPAPI.
+    encryptString: (plain) => Buffer.from(`enc:${plain}`, 'utf8'),
+    decryptString: (buf) => {
+      const s = Buffer.from(buf).toString('utf8')
+      if (!s.startsWith('enc:')) throw new Error('electron stub: not a stub-encrypted value')
+      return s.slice(4)
+    }
   },
   nativeTheme: {
     shouldUseDarkColors: true,
@@ -135,6 +147,10 @@ module.exports = {
   },
   __setPackaged: (v) => {
     state.isPackaged = v
+  },
+  /** Flip the fake keychain (safeStorage.isEncryptionAvailable + the doubles). */
+  __setEncryptionAvailable: (v) => {
+    state.encryptionAvailable = v
   },
   /** Fake window list `BrowserWindow.getAllWindows()` hands the bundled code. */
   __setWindows: (wins) => {

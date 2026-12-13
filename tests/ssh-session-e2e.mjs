@@ -166,8 +166,11 @@ ok(Boolean(localExit), 'a local PTY still broadcasts its exit when the diagnosti
 ok(lifecycleLogs.some((line) => line.includes('renderer-gone')), 'owner teardown is recorded as renderer-gone')
 const localExitLog = lifecycleLogs.find((line) => line.includes('local') && line.includes(local.id.slice(0, 8)))
 ok(Boolean(localExitLog), 'the local exit log names the session kind and a short id')
-ok(/code=-?\d+/.test(localExitLog ?? ''), 'the local exit log carries the real numeric exit code')
-ok(localExit?.payload?.exitCode !== undefined, 'the local exit event retains its exit-code field')
+// This PTY was KILLED (killPtysByOwner above): node-pty on Windows surfaces the
+// NTSTATUS (0xC000013A), which is not an exit status. It must come through as
+// null / "unknown", never as a fabricated-looking negative number.
+ok((localExitLog ?? '').includes('code=unknown'), 'the local exit log reports an unknown code for a killed PTY (no fake NTSTATUS)')
+ok(localExit?.payload?.exitCode === null, 'the local exit event carries null for a killed PTY')
 console.log('[e2e] local PTY termination diagnostics ok')
 const seenData = (needle) =>
   events.some((e) => e.channel === 'pty:data' && typeof e.payload?.data === 'string' && e.payload.data.includes(needle))
@@ -231,6 +234,13 @@ if (exitCount(open2.id) !== 1) {
   fail(`transport death must broadcast PTY_EXIT exactly once, got ${exitCount(open2.id)}`)
 }
 console.log('[e2e] transport death -> PTY_EXIT exactly once')
+
+// The server hung up without sending an exit-status: there is no code to
+// report, so the event and the diagnostic must say so instead of showing 0.
+const hungUpExit = events.find((e) => e.channel === 'pty:exit' && e.payload?.id === open2.id)
+ok(hungUpExit?.payload?.exitCode === null, 'a transport drop carries exitCode null (no fabricated 0)')
+const hungUpLog = lifecycleLogs.find((line) => line.includes('kind=ssh') && line.includes(open2.id.slice(0, 8)))
+ok((hungUpLog ?? '').includes('code=unknown'), 'the ssh exit log for a transport drop reports code=unknown')
 
 clearTimeout(timer)
 srv.close()

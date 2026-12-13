@@ -482,9 +482,12 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
     feedZmodem(handle.id, data)
   })
 
-  handle.stream.on('exit', (code: number | undefined) => {
+  handle.stream.on('exit', (code: number | null | undefined, signal?: string) => {
     // ssh2 reports the remote command's real exit status here, before 'close'.
+    // An exit-signal carries code = null plus the signal name as the second
+    // argument (ssh2/lib/client.js CHANNEL_REQUEST 'exit-signal').
     if (typeof code === 'number') handle.exitCode = code
+    if (signal) handle.exitSignal = signal
   })
 
   // One teardown for both terminal events. ssh2 emits 'close' after an 'error'
@@ -492,10 +495,10 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
   // idempotent: the flag guarantees PTY_EXIT is broadcast exactly once and the
   // polling / SFTP / ZMODEM / log cleanups run at most once per session.
   let sshClosed = false
-  const teardownSshStream = (exitCode: number): void => {
+  const teardownSshStream = (exitCode: number | null): void => {
     if (sshClosed) return
     sshClosed = true
-    reportSessionEvent(sessionExitLog('ssh', handle.id, exitCode))
+    reportSessionEvent(sessionExitLog('ssh', handle.id, exitCode, handle.exitSignal))
     try {
       const normalizedExitCode = normalizeExitCode(exitCode)
       // Session is gone: no shared poll may survive any remaining panel refs.
@@ -522,7 +525,8 @@ export async function openSession(opts: SessionOpenOptions, owner?: number): Pro
     // of waiting for it: a dead stream must release its session slot at once.
     try {
       console.warn(`[pty] ssh stream error (${handle.id}): ${err.message}`)
-      if (handle.exitCode === 0) handle.exitCode = 1
+      // A transport-level error is not an exit status: leave a missing code
+      // as null so the pane reports "unknown" instead of a fabricated one.
       teardownSshStream(handle.exitCode)
     } catch {
       // never crash the event loop
@@ -559,7 +563,6 @@ export function resizePty(id: string, cols: number, rows: number): void {
 }
 
 function killSession(id: string, reason: SessionTerminationReason = 'renderer-request'): void {
-  reportSessionEvent(sessionTerminationLog(reason, id))
   // Forced: the session is being destroyed, so the shared poll must stop even
   // if split panels still hold references.
   forceStopPolling(id)
@@ -569,7 +572,12 @@ function killSession(id: string, reason: SessionTerminationReason = 'renderer-re
   replayBuffers.delete(id)
   sshDecoders.delete(id)
   const session = sessions.get(id)
+  // Only a live session has a termination to report: an id that already exited
+  // (or a connect that never registered) would otherwise write a second, fake
+  // "session termination" record for a session nobody killed. The cleanup above
+  // still runs for those ids — it is idempotent and must not be skipped.
   if (!session) return
+  reportSessionEvent(sessionTerminationLog(reason, id))
   if (session.kind === 'ssh') {
     try {
       session.ssh.stream.close()

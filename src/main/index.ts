@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, globalShortcut, net, nativeImage, protocol,
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
-import { grantPickedFiles, serveBackgroundImage } from './localPathGrants'
+import { grantPickedBackgroundImage, serveBackgroundImage } from './localPathGrants'
 import { devRendererUrl } from './devEnv'
 import { isTrustedRendererUrl, registerIpc } from './ipc'
 import { killAllPtys, killPtysByOwner } from './pty'
@@ -87,18 +87,27 @@ if (!gotSingleInstanceLock) {
       void appLog('main', `app started: v${app.getVersion()} (${process.platform}/${process.arch})`)
 
       // A persisted background image was already granted by the dialog that
-      // chose it, but the registry is process memory: re-grant it at startup.
-      // saveSettings keeps renderer-chosen un-granted paths off disk, so this
-      // only trusts a path the file's owner put there.
+      // chose it, but the registry is process memory: re-grant it at startup —
+      // into the BACKGROUND slot, the only one otimg:// reads. saveSettings
+      // keeps renderer-chosen un-granted paths off disk, so this only trusts a
+      // path the file's owner put there.
       const storedImage = loadSettings().terminal.backgroundImage
-      if (storedImage !== '') grantPickedFiles([storedImage])
+      if (storedImage !== '') grantPickedBackgroundImage(storedImage)
 
       // Serve the configured background image only when BOTH sides resolve to
       // the same granted real file: a compromised renderer cannot make the
       // arbitrary-file `otimg://` read work by changing the setting.
       protocol.handle('otimg', (request) => {
-        const url = new URL(request.url)
-        const requested = decodeURIComponent(url.pathname.replace(/^\//, ''))
+        let requested: string
+        try {
+          const url = new URL(request.url)
+          requested = decodeURIComponent(url.pathname.replace(/^\//, ''))
+        } catch {
+          // A malformed otimg:// URL (bad percent-encoding, no pathname) must
+          // not throw out of the handler: that surfaces as a protocol error
+          // instead of the plain refusal every other untrusted request gets.
+          return new Response('', { status: 403 })
+        }
         const real = serveBackgroundImage(requested, loadSettings().terminal.backgroundImage)
         if (real === null) {
           return new Response('', { status: 403 })

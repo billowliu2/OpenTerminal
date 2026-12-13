@@ -18,9 +18,12 @@ import { copyFileSync, existsSync, readFileSync } from 'fs'
 import type { SshAuthMethod, SshConnection, SshConnectionInput } from '../shared/connections'
 import { t } from '../shared/i18n'
 import { writeJson } from './store'
+import { appLog } from './appLog'
 
 const ENC_SUFFIX = '_enc'
 const PLAIN_PREFIX = 'plain:'
+/** One warning per process: a load must not spam the log on every read. */
+let warnedPlainSecrets = false
 const SECRET_KEYS = ['password', 'keyContent', 'passphrase'] as const
 const AUTH_METHODS: ReadonlySet<string> = new Set(['password', 'privateKey', 'agent'])
 
@@ -188,12 +191,14 @@ export class ConnectionsStore {
     try {
       const raw: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'))
       if (Array.isArray(raw)) {
-        return raw.filter(
-          (x): x is StoredConnection =>
-            x !== null &&
-            typeof x === 'object' &&
-            typeof (x as StoredConnection).id === 'string' &&
-            typeof (x as StoredConnection).host === 'string'
+        return this.migratePlainSecrets(
+          raw.filter(
+            (x): x is StoredConnection =>
+              x !== null &&
+              typeof x === 'object' &&
+              typeof (x as StoredConnection).id === 'string' &&
+              typeof (x as StoredConnection).host === 'string'
+          )
         )
       }
       // Valid JSON of the wrong shape (`{}`) is not "no bookmarks": it is a file
@@ -211,6 +216,57 @@ export class ConnectionsStore {
 
   private save(list: StoredConnection[]): void {
     writeJson(this.filePath, list)
+  }
+
+  /**
+   * A record written while safeStorage was unavailable keeps its secret as
+   * `plain:<base64>` forever: decrypt() reads that prefix first, so nothing ever
+   * re-encrypts it and a packaged build that *can* reach the OS keychain keeps
+   * serving a reversible secret from disk. Migrate on load — but only in a
+   * packaged build with a working keychain, and never at the cost of a read:
+   * without a keychain the records stay exactly as they are (still readable) and
+   * the situation is logged once.
+   */
+  private migratePlainSecrets(list: StoredConnection[]): StoredConnection[] {
+    let plain = 0
+    let migrated = 0
+    for (const stored of list) {
+      const target = stored as unknown as Record<string, unknown>
+      for (const key of SECRET_KEYS) {
+        const field = `${key}${ENC_SUFFIX}`
+        const value = target[field]
+        if (typeof value !== 'string' || !value.startsWith(PLAIN_PREFIX)) continue
+        plain += 1
+        if (!app.isPackaged || !safeStorage.isEncryptionAvailable()) continue
+        const secret = Buffer.from(value.slice(PLAIN_PREFIX.length), 'base64').toString('utf8')
+        try {
+          target[field] = encrypt(secret)
+          migrated += 1
+        } catch {
+          // The keychain went away between the check and the call: keep the
+          // record readable rather than failing the load.
+        }
+      }
+    }
+    if (migrated > 0) {
+      try {
+        this.save(list)
+        void appLog(
+          'main',
+          `connections: re-encrypted ${migrated} plaintext secret field(s) with the OS keychain`
+        )
+      } catch {
+        // Best effort: the in-memory list is already migrated and the next load
+        // retries, so a read must not fail because the write did.
+      }
+    } else if (plain > 0 && !warnedPlainSecrets) {
+      warnedPlainSecrets = true
+      void appLog(
+        'main',
+        `connections: ${plain} secret field(s) are still stored as plain: — no OS keychain available, so they stay readable but are not encrypted at rest`
+      )
+    }
+    return list
   }
 
   listConnections(): SshConnection[] {

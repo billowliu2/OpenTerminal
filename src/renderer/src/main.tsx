@@ -159,6 +159,7 @@ if (typeof window !== 'undefined' && !window.api) {
     onTransferProgress: () => noop,
     pickFiles: async () => [],
     pickDirectory: async () => '',
+    pickBackgroundImage: async () => '',
     recordCommand: async () => undefined,
     listHistory: async () => [],
     clearHistory: async () => undefined,

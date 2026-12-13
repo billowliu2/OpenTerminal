@@ -6,7 +6,9 @@ import { basename } from 'path'
 import { Ipc } from '../shared/ipc'
 import { t } from '../shared/i18n'
 import type { SftpEntry, TransferProgressEvent } from '../shared/sftp'
+import { appLog } from './appLog'
 import {
+  grantPickedBackgroundImage,
   grantPickedDirectory,
   grantPickedFiles,
   grantedPaths,
@@ -163,6 +165,49 @@ const sftpGenerations = new Map<string, number>()
 const generationOf = (id: string): number => sftpGenerations.get(id) ?? 0
 
 /**
+ * Test seam: whether `sessionId` still holds a generation entry. The map is
+ * module-private and a behaviour-only check ("a later open still works")
+ * cannot tell a released entry from a leaked one, so the offline test asserts
+ * on this directly. No production caller.
+ */
+export function hasSftpGeneration(sessionId: string): boolean {
+  return sftpGenerations.has(sessionId)
+}
+
+/**
+ * Drop the generation entry once nothing can need it: the session is gone
+ * (clientProvider is pty.ts's sessions.get, so "gone" means sessions.delete
+ * already ran) AND no open is in flight (an in-flight open compares against
+ * its captured generation when it lands — releasing early would let a late
+ * wrapper through). Both conditions are required; see the two call sites.
+ */
+function maybeReleaseGeneration(sessionId: string): void {
+  if (clientProvider?.(sessionId) !== undefined) return
+  if (sftpOpening.has(sessionId)) return
+  sftpGenerations.delete(sessionId)
+}
+
+/**
+ * A wrapper nobody will ever use (its open timed out, or its session ended
+ * while it was being opened). ssh2's SFTP emits 'error' on fatal protocol
+ * trouble and ships no listener of its own, so an unlistened wrapper would
+ * turn that into an uncaught exception in the main process. Attach a logging
+ * listener first, then close the channel.
+ */
+function discardOrphanWrapper(sessionId: string, sftp: SFTPWrapper, why: string): void {
+  const id8 = sessionId.slice(0, 8)
+  ;(sftp as SFTPWrapper & { on(event: 'error', cb: (err: Error) => void): void }).on('error', (err: Error) => {
+    void appLog('main', `[sftp] orphan channel error sessionId=${id8} (${why}): ${err.message}`)
+  })
+  void appLog('main', `[sftp] discarding orphan channel sessionId=${id8} (${why})`)
+  try {
+    sftp.end?.()
+  } catch {
+    // best effort — the channel may already be dead
+  }
+}
+
+/**
  * Our own "session is gone" error. `isTransportError` classifies on the class,
  * not on the message text: the message is translated, the classifier must not
  * depend on the active locale.
@@ -204,59 +249,89 @@ async function sftpOf(sessionId: string): Promise<SFTPWrapper> {
     // A concurrent evict may already have replaced the entry; never delete a
     // newer attempt's promise (its late events would then leak back in).
     if (sftpOpening.get(sessionId) === opening) sftpOpening.delete(sessionId)
+    // This is the one place an in-flight open is guaranteed to be done: the
+    // generation comparison in openSftp has run, so releasing now cannot let
+    // a late wrapper through. The ordinary close path (no open in flight) never
+    // passes here — evictSftp covers it with a microtask.
+    maybeReleaseGeneration(sessionId)
   }
 }
 
 /** The cache-miss path: open exactly one subsystem channel and publish it. */
 async function openSftp(sessionId: string, client: Client, generation: number): Promise<SFTPWrapper> {
-  const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+  // The wrapper is captured OUTSIDE the promise: when the open budget expires
+  // first, the promise has already rejected, but ssh2 may still hand over a
+  // live channel later. Resolving a settled promise does nothing, so that
+  // wrapper would be orphaned with nobody left to end() it — exactly the extra
+  // channel a strict sshd punishes by dropping the whole connection.
+  let settled = false
+  let sftp: SFTPWrapper
+  await new Promise<void>((resolve, reject) => {
     // A half-dead client can accept the subsystem request and then never call
     // back; bound the wait (like execQuiet does) so withSftp can evict and retry.
     const timer = setTimeout(
-      () => reject(new SftpTimeoutError(t('main.sftp.openTimeout'))),
+      () => {
+        settled = true
+        reject(new SftpTimeoutError(t('main.sftp.openTimeout')))
+      },
       timeouts.open
     )
     try {
       client.sftp((err, sftp_) => {
         clearTimeout(timer)
-        if (err != null) reject(err)
-        else resolve(sftp_)
+        if (settled) {
+          // The caller already gave up on us: this channel has no owner.
+          if (err == null && sftp_) discardOrphanWrapper(sessionId, sftp_, 'open timed out')
+          return
+        }
+        settled = true
+        if (err != null || !sftp_) reject(err ?? new Error(t('main.sftp.openTimeout')))
+        else {
+          sftp = sftp_
+          resolve()
+        }
       })
     } catch (err) {
       // ssh2 throws synchronously when the socket is already gone
       clearTimeout(timer)
+      settled = true
       reject(err)
     }
   })
+  const wrapper = sftp!
   // The session may have closed, or the channel been evicted, while we waited.
   // Caching that late wrapper would strand a live channel nobody can reach.
   if (!clientProvider?.(sessionId) || generationOf(sessionId) !== generation) {
-    try {
-      sftp.end?.()
-    } catch {
-      // best effort — the channel may already be dead
-    }
+    discardOrphanWrapper(sessionId, wrapper, 'session gone or channel evicted')
     throw new SessionGoneError(t('main.sftp.sessionGone'))
   }
   // ssh2.d.ts declares only the used surface; the wrapper is an EventEmitter
-  ;(sftp as SFTPWrapper & { on(event: 'error', cb: (err: Error) => void): void }).on('error', (err: Error) => {
+  ;(wrapper as SFTPWrapper & { on(event: 'error', cb: (err: Error) => void): void }).on('error', (err: Error) => {
     console.error(`[sftp] channel error sessionId=${sessionId}: ${err.message}`)
-    if (sftpCache.get(sessionId) === sftp) evictSftp(sessionId)
+    if (sftpCache.get(sessionId) === wrapper) evictSftp(sessionId)
   })
-  sftpCache.set(sessionId, sftp)
-  return sftp
+  sftpCache.set(sessionId, wrapper)
+  return wrapper
 }
 
 function evictSftp(sessionId: string): void {
   const sftp = sftpCache.get(sessionId)
   sftpCache.delete(sessionId)
-  sftpOpening.delete(sessionId)
+  // Deliberately NOT touching sftpOpening: an open in flight compares against
+  // its captured generation when it lands and is discarded by the bump below.
+  // Deleting the entry here would only let a second concurrent open start.
   sftpGenerations.set(sessionId, (sftpGenerations.get(sessionId) ?? 0) + 1)
   try {
     sftp?.end?.()
   } catch {
     // best effort — the channel may already be dead
   }
+  // The ordinary close path (session ending, no open in flight) has no
+  // sftpOf.finally to release the generation entry, so do it here — but one
+  // microtask later: every closeSftp caller (pty.ts) runs BEFORE its
+  // sessions.delete, so clientProvider still reports a live client right now.
+  // With an open in flight the microtask skips and sftpOf.finally retries.
+  queueMicrotask(() => maybeReleaseGeneration(sessionId))
 }
 
 /**
@@ -804,6 +879,25 @@ export async function pickFiles(): Promise<string[]> {
   const r = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] })
   grantPickedFiles(r.filePaths)
   return r.filePaths
+}
+
+/**
+ * Native "open file" dialog restricted to images, for the terminal background.
+ * Grants into the BACKGROUND slot only: an image the user picked as a wallpaper
+ * must not become an upload / ZMODEM read source, and an upload grant must not
+ * make a file servable through `otimg://`. Returns the picked path verbatim
+ * ('' when cancelled), like pickFiles.
+ */
+export async function pickBackgroundImage(): Promise<string> {
+  const r = await dialog.showOpenDialog({
+    properties: ['openFile'],
+    filters: [
+      { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'avif'] }
+    ]
+  })
+  const file = r.filePaths[0] ?? ''
+  if (file !== '') grantPickedBackgroundImage(file)
+  return file
 }
 
 export async function pickDirectory(): Promise<string> {

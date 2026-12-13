@@ -268,12 +268,14 @@ function PermissionModal({ open, sessionId, entry, onClose, onSaved, language }:
   }
 
   const toggleBit = (idx: number): void => {
-    setBits((prev) => {
-      const next = prev.slice()
-      next[idx] = !next[idx]
-      setOctal(bitsToOctal(next))
-      return next
-    })
+    // Computed outside the updater on purpose: calling setOctal from inside
+    // setBits' updater is a side effect in a function React may call twice
+    // (StrictMode) or replay, and a replayed setOctal would desync the octal
+    // field from the checkboxes. One click = one event = one fresh `bits`.
+    const next = bits.slice()
+    next[idx] = !next[idx]
+    setBits(next)
+    setOctal(bitsToOctal(next))
   }
 
   /** Non-negative integer input, '' meaning "keep current". */

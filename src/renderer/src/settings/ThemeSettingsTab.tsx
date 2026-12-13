@@ -50,8 +50,10 @@ export function ThemeSettingsTab({
   }
 
   const pickImage = async (): Promise<void> => {
-    const files = await window.api.pickFiles()
-    const image = files.find((f) => /\.(png|jpe?g|bmp|gif|webp|avif)$/i.test(f))
+    // Main-process dialog restricted to images. Its grant is the background slot,
+    // which is the only thing otimg:// serves — picking an upload file here
+    // would leave the setting refused by saveSettings.
+    const image = await window.api.pickBackgroundImage()
     if (image) await updateTerminal({ backgroundImage: image })
   }
 

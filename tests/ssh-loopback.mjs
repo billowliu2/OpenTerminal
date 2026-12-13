@@ -199,7 +199,9 @@ console.log('happy path: connect, auth, shell, data plane, resize')
   if (error) fail(`connect failed: ${error}`)
   ok(handle?.id !== undefined, 'the service resolved with a session id')
   ok(handle.client !== undefined && typeof handle.stream?.write === 'function', 'the handle carries the client and the shell stream')
-  ok(handle.exitCode === 0, 'a fresh session starts with exit code 0')
+  // A fresh session has NO exit status yet: a transport drop or a remote signal
+  // must surface as unknown, never as a fabricated 0.
+  ok(handle.exitCode === null, 'a fresh session starts with no exit code (null, not a fabricated 0)')
   ok(seen.prompts.length === 0, 'a pinned (status match) key is accepted without prompting the user')
   ok(seen.touched.includes('loopback'), 'the bookmark is touched (lastConnectedAt) on a successful connect')
   ok(seen.accepted.length === 0, 'an already-pinned key is not re-pinned')

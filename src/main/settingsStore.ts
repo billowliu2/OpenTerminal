@@ -40,9 +40,9 @@ import { broadcast } from './broadcast'
 import { writeJson } from './store'
 import { installRuleRuntime } from './ruleRuntime'
 import { applyGlobalShortcut } from './globalShortcuts'
-import { grantedPaths } from './localPathGrants'
+import { readBackgroundSource } from './localPathGrants'
 import { applyWindowChrome } from './windowChrome'
-import { setAppLogEnabled } from './appLog'
+import { appLog, setAppLogEnabled } from './appLog'
 
 // The fingerprint every stored proof is normalized against (see
 // `normalizeRuleValidation`) has to be installed before the first load — and
@@ -832,17 +832,23 @@ export function saveSettings(next: Partial<AppSettings>): Promise<AppSettings> {
       system: { ...current.system, ...next.system },
       lock: { ...current.lock, ...next.lock }
     }
-    // Renderer→main path: a path the user did not pick in a dialog must not
-    // become the configured image (otimg:// then trusts that setting). Empty
-    // removes the image, so it is always allowed. mutateSettings is the trusted
-    // main-process path and deliberately bypasses this check.
+    // Renderer→main path: a path the user did not pick in the BACKGROUND-image
+    // dialog must not become the configured image (otimg:// then trusts that
+    // setting). The upload/ZMODEM grant deliberately does not count here — see
+    // localPathGrants' header. Empty removes the image, so it is always allowed.
+    // mutateSettings is the trusted main-process path and deliberately bypasses
+    // this check.
     const image: unknown = next.terminal?.backgroundImage
     if (
       typeof image === 'string' &&
       image !== '' &&
       image !== current.terminal.backgroundImage &&
-      grantedPaths.readSource(image) === null
+      readBackgroundSource(image) === null
     ) {
+      // A silent refusal reads as "the picker did nothing" when a user reports
+      // it, so leave a line in the diagnostic log. The path itself stays out of
+      // it: the log is metadata only.
+      void appLog('main', 'settings: refused a background image that no image dialog granted')
       merged.terminal.backgroundImage = current.terminal.backgroundImage
     }
     return merged
@@ -850,7 +856,7 @@ export function saveSettings(next: Partial<AppSettings>): Promise<AppSettings> {
 }
 
 /** Test seam: let the offline store test grant a path through this instance. */
-export { grantPickedFiles } from './localPathGrants'
+export { grantPickedBackgroundImage, grantPickedFiles } from './localPathGrants'
 
 export function registerSettingsIpc(): void {
   migrateDefaultsOnce()

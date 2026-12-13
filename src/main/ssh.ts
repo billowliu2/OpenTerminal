@@ -38,10 +38,17 @@ export interface SshSessionHandle {
   /** open interactive shell channel (ClientChannel, a Duplex) */
   stream: ClientChannel
   /**
-   * Exit code reported for the session: the channel's 'exit' event when the
-   * remote sends one, 1 when the client errors out mid-session, else 0.
+   * Exit status reported for the session: the channel's 'exit' event when the
+   * remote sends a numeric status, 1 when the client errors out mid-session,
+   * else null. A transport drop or a remote signal leaves no status, and
+   * that must surface as "unknown" rather than a fabricated 0.
    */
-  exitCode: number
+  exitCode: number | null
+  /**
+   * Signal name from ssh2's exit-signal (e.g. 'SIGTERM'), when the remote
+   * was killed by a signal. Diagnostics only.
+   */
+  exitSignal?: string
 }
 
 export interface SshServiceDeps {
@@ -252,7 +259,7 @@ export async function connectSsh(
           } catch {
             // store write failure must not break the session
           }
-          sessionHandle = { id: sessionId, client: handshake, stream: shell, exitCode: 0 }
+          sessionHandle = { id: sessionId, client: handshake, stream: shell, exitCode: null }
           resolvePromise(sessionHandle)
         }
       )

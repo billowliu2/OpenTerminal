@@ -216,7 +216,10 @@ function collectRemote(self) {
  * octets the remote sent so we can feed them into our engine.
  */
 function makeRemoteSentry(remoteOnDetect, routeOut) {
-  const self = { _incoming: [] }
+  // payloadBytes: decoded file payload the peer has taken so far. Scenarios that
+  // wire offer.on('input') maintain it; 'input' fires synchronously inside
+  // consume(), so it is exact at any instant (unlike a frame-octet count).
+  const self = { _incoming: [], payloadBytes: 0 }
   const remoteSentry = new zmodem.Sentry({
     to_terminal: () => {},
     on_retract: () => {},
@@ -602,7 +605,10 @@ function startBackpressuredUpload(sessionId, srcFile, limit) {
     if (s.type === 'receive') {
       s.on('offer', (offer) => {
         const chunks = []
-        offer.on('input', (p) => chunks.push(Buffer.from(p)))
+        offer.on('input', (p) => {
+          self.payloadBytes += p.length
+          chunks.push(Buffer.from(p))
+        })
         offer
           .accept()
           .then(async () => {
@@ -623,6 +629,11 @@ function startBackpressuredUpload(sessionId, srcFile, limit) {
     for (const cb of cbs) cb()
   }
   let calls = 0
+  // What the peer had actually taken when the link first said no. Counted in
+  // DECODED payload (progress counts file bytes, not frame octets, so the two
+  // are only comparable on this side) and captured immediately before the
+  // first refused frame is fed in.
+  const refusal = { atCall: 0, peerPayloadBefore: -1 }
   engine.attachZmodem(sessionId, {
     broadcast: (channel, payload) => events.push({ channel, payload }),
     toTerminal: () => {},
@@ -633,7 +644,14 @@ function startBackpressuredUpload(sessionId, srcFile, limit) {
       else {
         // The refused frame still has to reach the peer: a real ssh2 queue
         // retains it and flushes it on drain. Dropping it corrupts the file.
-        setTimeout(() => safeConsume(remote.sentry, data), 0)
+        const first = refusal.atCall === 0
+        if (first) refusal.atCall = calls
+        setTimeout(() => {
+          // Snapshot before this frame lands: every earlier accepted frame was
+          // scheduled earlier, so same-delay timers have already fed it.
+          if (first) refusal.peerPayloadBefore = remote.payloadBytes
+          safeConsume(remote.sentry, data)
+        }, 0)
         queueMicrotask(() => { if (autoDrain) fireDrains() })
       }
       return accepted
@@ -647,7 +665,7 @@ function startBackpressuredUpload(sessionId, srcFile, limit) {
     }
   })
   remote.sentry.consume(Buffer.from(zmodem.Header.build('ZRQINIT').to_hex()))
-  return { events, remote, drainCbs, calls: () => calls, releaseDrains: () => { autoDrain = true; fireDrains() } }
+  return { events, remote, drainCbs, refusal, calls: () => calls, releaseDrains: () => { autoDrain = true; fireDrains() } }
 }
 
 // ---- SCENARIO 6: send backpressure stalls reads until drain -------------------
@@ -660,7 +678,7 @@ async function scenarioSendBackpressure() {
   writeFileSync(srcFile, payload)
 
   // Limit handshake+file writes to 4 accepted frames, then wedge the channel.
-  const { events, remote, drainCbs, calls, releaseDrains } = startBackpressuredUpload(sessionId, srcFile, 4)
+  const { events, remote, drainCbs, calls, refusal, releaseDrains } = startBackpressuredUpload(sessionId, srcFile, 4)
   const offer = await waitForEvent(events, 'zmodem:offer')
   if (!offer) fail('send-backpressure: no ZMODEM_OFFER received')
   engine.respondZmodem({ id: offer.id, cancelled: false, paths: [srcFile] })
@@ -670,15 +688,39 @@ async function scenarioSendBackpressure() {
   if (drainCbs.length === 0) fail('send-backpressure: no drain wait registered')
   const callsAtWait = calls()
   const bytesAtWait = Math.max(0, ...progressOf(events).map((e) => e.bytes))
-  await sleep(100)
+  if (refusal.atCall === 0) fail('send-backpressure: the harness never recorded a refused write')
+
+  // I3: while parked, the engine's own byte counter must not include the refused
+  // chunk — it has not reached the peer and must not be reported as progress.
+  // The broadcast stream cannot show this (emitProgressThrottled drops events
+  // inside 150ms, so an up-front count may never be broadcast), hence the seam.
+  const parked = engine.getZmodemSendState(sessionId)
+  if (!parked) fail('send-backpressure: no engine state while parked')
+  if (!parked.waitingDrain) fail('send-backpressure: engine is not parked on the drain wait')
+  if (parked.pendingBytes <= 0) fail('send-backpressure: the refused chunk is not held as pending')
+  const peerHad = refusal.peerPayloadBefore
+  if (peerHad < 0) fail('send-backpressure: the harness never recorded the peer byte count at refusal')
+  if (parked.bytes > peerHad) {
+    fail(`send-backpressure: parked progress ${parked.bytes} exceeds the ${peerHad} payload bytes the peer had at refusal (refused chunk counted up front)`)
+  }
+
+  // Wait past one throttle window: nothing may be counted or broadcast while the
+  // source is parked.
+  await sleep(220)
   if (calls() !== callsAtWait) {
     fail(`send-backpressure: writeStream called while waiting (${calls()} vs ${callsAtWait})`)
+  }
+  const later = engine.getZmodemSendState(sessionId)
+  if (!later || later.bytes !== parked.bytes || later.pendingBytes !== parked.pendingBytes) {
+    fail(`send-backpressure: byte accounting moved while parked (${JSON.stringify(parked)} -> ${JSON.stringify(later)})`)
   }
   const bytesWhileWaiting = Math.max(0, ...progressOf(events).map((e) => e.bytes))
   if (bytesWhileWaiting > bytesAtWait) {
     fail(`send-backpressure: progress advanced while waiting (${bytesWhileWaiting} vs ${bytesAtWait})`)
   }
-  console.log(`[send-bp] source parked after ${callsAtWait} writes, bytes=${bytesAtWait} (stable across 100ms)`)
+  console.log(
+    `[send-bp] source parked after ${callsAtWait} writes, engine bytes=${parked.bytes} pending=${parked.pendingBytes} peer payload at refusal=${peerHad}`
+  )
 
   // Release the wait once, then let later refused writes drain automatically.
   releaseDrains()
@@ -711,7 +753,11 @@ async function scenarioSendStall() {
   const nativeSetTimeout = globalThis.setTimeout
   const timers = new Set()
   globalThis.setTimeout = (fn, ms, ...args) => {
-    if (ms === 90_000) ms = 100 // stall watchdog only
+    // The shortened watchdog has to cover the whole handshake (offer, confirm,
+    // ZRINIT, first file chunks) before the engine even parks on the drain
+    // wait, so 100ms was flaky under load; 1000ms is still far below the
+    // 2000ms done-wait below.
+    if (ms === 90_000) ms = 1000 // stall watchdog only
     const h = nativeSetTimeout(() => {
       timers.delete(h)
       fn(...args)
@@ -752,6 +798,90 @@ async function scenarioSendStall() {
   }
 }
 
+// ---- SCENARIO 8: teardown while the offer is still waiting for ZRPOS/ZSKIP ----
+async function scenarioDetachDuringOffer() {
+  console.log('\n=== 场景 8: offer 等待 ZRPOS 期间 teardown -> 上传流程收尾，不留 pending ===')
+  const sessionId = `sess-${randomBytes(3).toString('hex')}`
+  const srcDir = mkTemp('.zm-src-offer-')
+  const srcFile = join(srcDir, 'never-accepted.bin')
+  writeFileSync(srcFile, randomBytes(50_000))
+
+  // A remote rz that confirms the session but NEVER answers the ZFILE offer:
+  // send_offer()'s promise can only settle on ZRPOS/ZSKIP, so the engine parks
+  // inside sendOneFile before any ReadStream exists.
+  const remote = makeRemoteSentry(
+    (detection) => {
+      const s = detection.confirm()
+      // start() sends ZRINIT (so our engine confirms a send session) and then
+      // waits for an offer; we deliberately never accept it, so no ZRPOS/ZSKIP
+      // ever comes back.
+      if (s.type === 'receive') s.start().catch(() => {})
+    },
+    (buf) => setTimeout(() => engine.feedZmodem(sessionId, buf), 0)
+  )
+  const events = []
+  engine.attachZmodem(sessionId, {
+    broadcast: (channel, payload) => events.push({ channel, payload }),
+    toTerminal: () => {},
+    writeStream: (_id, data) => {
+      setTimeout(() => safeConsume(remote.sentry, data), 0)
+      return true
+    }
+  })
+  remote.sentry.consume(Buffer.from(zmodem.Header.build('ZRQINIT').to_hex()))
+
+  const offer = await waitForEvent(events, 'zmodem:offer')
+  if (!offer) fail('detach-offer: no ZMODEM_OFFER received')
+  const mark = events.length
+
+  // Direct observation of the offer wait: sendOneFile races the offer promise
+  // against a canceller, and Promise.race is called exactly once on that path.
+  // Capture that one race and watch whether it settles at all — done(ok=false)
+  // and "no ReadStream" are equally true when the await is simply stuck, and
+  // the process exits before an unsettled promise could ever show.
+  const nativeRace = Promise.race.bind(Promise)
+  const offerRaces = []
+  Promise.race = (...args) => {
+    const p = nativeRace(...args)
+    const rec = { settled: false, outcome: null }
+    p.then(
+      () => { rec.settled = true; rec.outcome = 'fulfilled' },
+      (err) => { rec.settled = true; rec.outcome = `rejected:${err instanceof Error ? err.message : String(err)}` }
+    )
+    offerRaces.push(rec)
+    return p
+  }
+  try {
+    engine.respondZmodem({ id: offer.id, cancelled: false, paths: [srcFile] })
+    // Give the ZFILE time to leave and the engine time to park on the offer.
+    for (let i = 0; i < 100 && offerRaces.length === 0; i++) await sleep(10)
+    if (offerRaces.length !== 1) fail(`detach-offer: expected exactly one offer race, saw ${offerRaces.length}`)
+    if (offerRaces[0] && offerRaces[0].settled) fail(`detach-offer: the offer race settled before teardown (${offerRaces[0].outcome})`)
+    if (openedReadStreams.length !== 0) fail(`detach-offer: a ReadStream was opened before the offer was accepted (${openedReadStreams.length})`)
+
+    engine.detachZmodem(sessionId)
+    const done = doneOf(events.slice(mark))
+    if (done.length !== 1) fail(`detach-offer: expected 1 ZMODEM_DONE, got ${done.length}`)
+    if (done[0].ok) fail('detach-offer: expected ok=false')
+    if (engine.isZmodemActive(sessionId)) fail('detach-offer: engine still active')
+    // The actual proof: the offer wait MUST settle (by rejection) once teardown
+    // ran, otherwise runSend stays parked on it forever.
+    for (let i = 0; i < 100 && offerRaces[0] && !offerRaces[0].settled; i++) await sleep(10)
+    if (!offerRaces[0]?.settled) fail('detach-offer: the offer wait never settled after teardown (runSend would hang)')
+    // The rejection text is the engine's own "session closed" message (looked
+    // up through the built i18n bundle so the assertion is not locale-bound).
+    const expectedRejection = `rejected:${require_('./.i18n.cjs').tFor('zh-CN', 'main.zmodem.sessionClosed')}`
+    if (offerRaces[0]?.outcome !== expectedRejection) {
+      fail(`detach-offer: expected the offer wait to be rejected by teardown (${expectedRejection}), got ${offerRaces[0]?.outcome}`)
+    }
+    await sleep(100)
+    if (openedReadStreams.length !== 0) fail(`detach-offer: a ReadStream was opened after teardown (${openedReadStreams.length})`)
+    console.log(`[detach-offer] offer wait ${offerRaces[0].outcome}, done(ok=false) once, no ReadStream ever opened`)
+  } finally {
+    Promise.race = nativeRace
+  }
+}
+
 // ---- run ----------------------------------------------------------------------
 const timer = setTimeout(() => fail('zmodem-e2e timed out'), 30000)
 try {
@@ -762,8 +892,13 @@ try {
   await scenarioDetach()
   await scenarioSendBackpressure()
   await scenarioSendStall()
+  await scenarioDetachDuringOffer()
 } finally {
   clearTimeout(timer)
+  // Give fs back its real createReadStream: the recorder is a whole-file
+  // harness, but a leaked monkey-patch would silently follow into anything
+  // else this process runs after the scenarios.
+  fsModule.createReadStream = nativeCreateReadStream
   cleanupTempDirs()
 }
 console.log('\n[zmodem-e2e] ALL CHECKS PASSED')

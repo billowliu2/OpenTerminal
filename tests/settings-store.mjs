@@ -490,8 +490,11 @@ console.log('[background image grant]')
   const real = realpathSync(image)
   const other = join(userData, 'other.png')
   writeFileSync(other, 'png')
-  // Start from a known granted value so "not persisted" is observable.
-  store.grantPickedFiles([other])
+  const uploadOnly = join(userData, 'upload-only.png')
+  writeFileSync(uploadOnly, 'png')
+  // Start from a known granted value so "not persisted" is observable. Only the
+  // BACKGROUND slot counts here — see localPathGrants' header.
+  store.grantPickedBackgroundImage(other)
   const initial = await roundTrip({ terminal: { ...store.loadSettings().terminal, backgroundImage: other } })
   ok(initial.terminal.backgroundImage === realpathSync(other), 'a granted image is persisted')
 
@@ -504,7 +507,18 @@ console.log('[background image grant]')
     'an un-granted image is not persisted by saveSettings'
   )
 
-  store.grantPickedFiles([real])
+  // The upload / ZMODEM grant must not double as a background-image grant: a
+  // renderer that can write settings must not turn "the user picked this file to
+  // upload" into "otimg:// may read this file".
+  store.grantPickedFiles([uploadOnly])
+  const viaUpload = await store.saveSettings({ terminal: { backgroundImage: uploadOnly } })
+  ok(
+    viaUpload.terminal.backgroundImage === realpathSync(other) &&
+      store.loadSettings().terminal.backgroundImage === realpathSync(other),
+    'a file granted only for upload is not accepted as a background image'
+  )
+
+  store.grantPickedBackgroundImage(real)
   const accepted = await store.saveSettings({ terminal: { backgroundImage: real } })
   ok(accepted.terminal.backgroundImage === real, 'a granted image is persisted by saveSettings')
 

@@ -31,7 +31,8 @@ import {
   downloadRemote,
   cancelTransfer,
   pickFiles,
-  pickDirectory
+  pickDirectory,
+  pickBackgroundImage
 } from './sftp'
 import { broadcast } from './broadcast'
 import { CommandsStore, defaultCommandsPath } from './commands'
@@ -238,6 +239,7 @@ export function registerIpc(): void {
   ipcMain.on(Ipc.TRANSFER_CANCEL, (_e, transferId: string) => cancelTransfer(transferId))
   ipcMain.handle(Ipc.DIALOG_PICK_FILES, () => pickFiles())
   ipcMain.handle(Ipc.DIALOG_PICK_DIR, () => pickDirectory())
+  ipcMain.handle(Ipc.DIALOG_PICK_BACKGROUND_IMAGE, () => pickBackgroundImage())
 
   ipcMain.handle(Ipc.FONTS_LIST, async () => {
     try {

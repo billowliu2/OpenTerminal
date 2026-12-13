@@ -624,7 +624,11 @@ console.log('a transport failure evicts only its own wrapper, not a healthy cach
   const retried = await expectReject(pending, 'pending')
   ok(!retried.rejected, 'the failed operation retried on the healthy cached wrapper')
   ok(openedChannels.length === 2, 'the retry did not open a third channel')
-  ok(calls.filter((c) => c.op === 'end' && c.target === 'failed').length === 1, 'the failed wrapper was evicted')
+  // NOTE: that one end(failed) comes from this case's own closeSftp() above, not
+  // from withSftp's eviction (the failed wrapper was never in the cache when
+  // it failed). The assertions that really guard "evict only your own wrapper"
+  // are the no-third-channel and healthy-never-ended checks below.
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'failed').length === 1, 'the stale failed wrapper is not ended a second time by the retry (its single end came from closeSftp)')
   ok(calls.filter((c) => c.op === 'end' && c.target === 'healthy').length === 0, 'the healthy wrapper was never ended')
   const before = openedChannels.length
   const final = await expectReject(sftp.listRemote('sf-evict', '/home'), 'final')
@@ -772,6 +776,110 @@ console.log('[upload handle cleanup]')
   const closes = calls.filter((c) => c.op === 'close')
   ok(opens.length === 1, `the remote file was opened exactly once (got ${opens.length})`)
   ok(closes.length === 1, `the remote handle was closed exactly once (got ${closes.length})`)
+}
+
+// ---- 8. generation entries are released, never leaked --------------------
+console.log('the generation entry is released once the session is gone and no open is in flight')
+{
+  // (a) Ordinary close: the microtask evictSftp schedules runs after the caller
+  //     (pty.ts) has done its sessions.delete, so it sees a dead provider.
+  reset(() => 'ok')
+  ok(!sftp.hasSftpGeneration('gen-a'), 'a fresh session has no generation entry (only evict bumps it)')
+  await sftp.listRemote('gen-a', '/home')
+  ok(!sftp.hasSftpGeneration('gen-a'), 'a plain open+cache does not create a generation entry')
+  sftp.closeSftp('gen-a')
+  ok(sftp.hasSftpGeneration('gen-a'), 'evict bumps the generation entry synchronously')
+  // The provider still answers while closeSftp runs in production; the release
+  // must wait for the microtask AND for sessions.delete (provider gone).
+  await new Promise((r) => queueMicrotask(r))
+  ok(sftp.hasSftpGeneration('gen-a'), 'while the provider still reports a live session the entry is kept (microtask skipped)')
+  sftp.registerSftpClientProvider(() => undefined) // = sessions.delete ran
+  sftp.closeSftp('gen-a') // idempotent re-close re-arms the release check
+  await new Promise((r) => queueMicrotask(r))
+  ok(!sftp.hasSftpGeneration('gen-a'), 'once the session is gone and no open is in flight the entry is released')
+
+  // (b) Close while an open is in flight: the microtask skips (sftpOpening is
+  //     set), the late wrapper is discarded by generation, and sftpOf.finally
+  //     releases the entry when the open lands.
+  reset(() => 'ok')
+  sftp.closeSftp('gen-b')
+  let releaseOpen
+  const lateWrapper = makeWrapper()
+  lateWrapper.end = () => calls.push({ op: 'end', target: 'late' })
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      calls.push({ op: 'open' })
+      releaseOpen = () => cb(null, lateWrapper)
+    }
+  }))
+  const pending = sftp.listRemote('gen-b', '/home')
+  await waitFor(() => typeof releaseOpen === 'function', 500)
+  sftp.closeSftp('gen-b') // evict: bumps generation, does NOT delete sftpOpening
+  ok(sftp.hasSftpGeneration('gen-b'), 'evict during an in-flight open bumped the generation')
+  await new Promise((r) => queueMicrotask(r))
+  ok(sftp.hasSftpGeneration('gen-b'), 'the microtask skipped the release: an open is still in flight')
+  sftp.registerSftpClientProvider(() => undefined) // session fully gone now
+  releaseOpen()
+  const r = await expectReject(pending, 'gen-b')
+  ok(r.rejected, 'the in-flight open still rejects once its session is gone')
+  ok(calls.filter((c) => c.op === 'end' && c.target === 'late').length === 1, 'the late wrapper was ended exactly once (discarded, never cached)')
+  ok(!sftp.hasSftpGeneration('gen-b'), 'sftpOf.finally released the entry once the in-flight open landed')
+
+  // (c) A new open right after the evict is not hurt by the old generation.
+  reset(() => 'ok')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
+  sftp.closeSftp('gen-c')
+  const again = await sftp.listRemote('gen-c', '/home')
+  ok(Array.isArray(again), 'a fresh open after an evict succeeds on the first try')
+  ok(openedChannels.length === 1, `exactly one channel was opened (${openedChannels.length})`)
+  sftp.closeSftp('gen-c')
+}
+
+// ---- 9. a wrapper that lands after its open timed out is not orphaned ------
+console.log('a channel handed over after the open budget expired is ended, not orphaned')
+{
+  reset(() => 'silent')
+  sftp.closeSftp('late-open')
+  let lateCb = null
+  const orphan = makeWrapper()
+  let ended = 0
+  orphan.end = () => {
+    ended += 1
+    calls.push({ op: 'end', target: 'orphan' })
+  }
+  // An EventEmitter-ish stub so discardOrphanWrapper can attach its listener.
+  orphan.on = (event, cb) => {
+    if (event === 'error') orphan._errorListener = cb
+  }
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      calls.push({ op: 'open' })
+      // First call: stall past the open budget. Retry: answer immediately.
+      if (calls.filter((c) => c.op === 'open').length === 1) lateCb = cb
+      else cb(null, makeWrapper())
+    }
+  }))
+  const r = await expectReject(sftp.listRemote('late-open', '/home'), 'late-open')
+  ok(r.rejected, 'the stalled open rejected at the open budget')
+  ok(typeof lateCb === 'function', 'the first open never called back before the budget')
+  // Now ssh2 finally hands over the channel nobody is waiting for any more.
+  lateCb(null, orphan)
+  await new Promise((r) => setTimeout(r, 20))
+  ok(ended === 1, `the late channel was ended exactly once (${ended})`)
+  ok(typeof orphan._errorListener === 'function', 'the orphan got an error listener before being ended (no uncaught error event)')
+  sftp.registerSftpClientProvider(() => ({
+    sftp: (cb) => {
+      const w = makeWrapper()
+      openedChannels.push(w)
+      cb(null, w)
+    }
+  }))
 }
 
 // ---- helpers ----------------------------------------------------------------

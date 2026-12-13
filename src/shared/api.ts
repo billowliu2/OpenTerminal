@@ -78,6 +78,12 @@ export interface AppApi {
   /** native open dialog; returns picked file paths (empty when cancelled) */
   pickFiles(): Promise<string[]>
   pickDirectory(): Promise<string>
+  /**
+   * native open dialog limited to images, for the terminal background; returns
+   * the picked path ('' when cancelled). Grants the background slot only — an
+   * upload grant does not make a file servable through `otimg://`.
+   */
+  pickBackgroundImage(): Promise<string>
 
   // ---- command history / library + session logs (M5) ----
   /** record one executed command (deduped, newest first, capped) */

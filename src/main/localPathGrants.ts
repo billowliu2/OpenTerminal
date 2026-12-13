@@ -10,6 +10,12 @@
  * a native file / directory dialog (sftp.ts's pickFiles / pickDirectory) — an
  * explicit choice the user made with their own hands.
  *
+ * The terminal background image has its OWN slot (grantPickedBackgroundImage /
+ * readBackgroundSource) instead of sharing the upload grant: picking a file to
+ * upload and picking a wallpaper are different choices, and neither may widen
+ * the other. `otimg://` reads the background slot only, and a background grant
+ * never makes a file an upload / ZMODEM read source.
+ *
  * Granting and checking both go through realpath: the registry stores resolved
  * paths, and a candidate that does not resolve (missing file, dead drive,
  * unreadable parent) is never granted and never accepted. Comparing only the
@@ -52,6 +58,8 @@ export interface LocalPathPolicy {
 
 const grantedFiles = new Set<string>()
 const grantedDirs = new Set<string>()
+/** Background-image slot: disjoint from grantedFiles on purpose (see header). */
+const grantedBackgroundImages = new Set<string>()
 
 /**
  * Windows compares paths case-insensitively; drive-letter and name casing must
@@ -116,20 +124,43 @@ export function grantPickedFiles(paths: unknown): void {
 }
 
 /**
+ * Grant the image a native "open file" dialog picked as the terminal background.
+ * A path that vanished between the dialog and here grants nothing, exactly like
+ * grantPickedFiles. Deliberately NOT grantPickedFiles: an upload grant must not
+ * turn into an `otimg://` read, and a wallpaper grant must not turn into an
+ * upload / ZMODEM read source.
+ */
+export function grantPickedBackgroundImage(path: unknown): void {
+  const real = realFile(path)
+  if (real !== null) grantedBackgroundImages.add(fold(real))
+}
+
+/**
+ * The resolved path a background-image request may read, or null. Re-resolves on
+ * every call like grantedPaths (a deleted / swapped file stops being valid) and
+ * checks the BACKGROUND slot only.
+ */
+export function readBackgroundSource(path: unknown): string | null {
+  const real = realFile(path)
+  return real !== null && grantedBackgroundImages.has(fold(real)) ? real : null
+}
+
+/**
  * Whether a request for the configured background image may be served. Both
- * paths go through grantedPaths.readSource, so each must resolve to an existing
- * regular file that the user picked in a dialog (or that was re-granted at
- * startup from settings on disk) — a renderer that can write settings must not
- * gain an arbitrary-file read by pointing `terminal.backgroundImage` somewhere
- * else. Both sides are compared as real paths (folded for case on Windows), so
- * a differently-spelled request for the same file is still served while a
- * different file behind a symlink or short name is refused. The returned string
- * is the resolved path to open, never the caller's spelling.
+ * paths go through readBackgroundSource, so each must resolve to an existing
+ * regular file the user picked in the background-image dialog (or that was
+ * re-granted at startup from settings on disk) — a renderer that can write
+ * settings must not gain an arbitrary-file read by pointing
+ * `terminal.backgroundImage` somewhere else, and a file granted only for upload
+ * stays invisible here. Both sides are compared as real paths (folded for case
+ * on Windows), so a differently-spelled request for the same file is still
+ * served while a different file behind a symlink or short name is refused. The
+ * returned string is the resolved path to open, never the caller's spelling.
  */
 export function serveBackgroundImage(requested: unknown, configured: unknown): string | null {
-  const granted = grantedPaths.readSource(configured)
+  const granted = readBackgroundSource(configured)
   if (granted === null) return null
-  const asked = grantedPaths.readSource(requested)
+  const asked = readBackgroundSource(requested)
   return asked !== null && fold(asked) === fold(granted) ? granted : null
 }
 

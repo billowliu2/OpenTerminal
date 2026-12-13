@@ -73,6 +73,7 @@ const api: AppApi = {
   },
   pickFiles: () => ipcRenderer.invoke(Ipc.DIALOG_PICK_FILES),
   pickDirectory: () => ipcRenderer.invoke(Ipc.DIALOG_PICK_DIR),
+  pickBackgroundImage: () => ipcRenderer.invoke(Ipc.DIALOG_PICK_BACKGROUND_IMAGE),
 
   recordCommand: (cmd: string) => ipcRenderer.invoke(Ipc.COMMANDS_RECORD, cmd),
   listHistory: () => ipcRenderer.invoke(Ipc.COMMANDS_HISTORY_LIST),
