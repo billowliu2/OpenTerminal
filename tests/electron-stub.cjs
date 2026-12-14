@@ -57,6 +57,12 @@ module.exports = {
   app: {
     getPath: (name) => {
       if (name === 'userData' && state.userDataPath) return state.userDataPath
+      // P7a: the subscription probes read per-app stores under the platform's
+      // app-data root. Keep it inside the temp dir the test already owns so no
+      // probe can walk into the real user profile.
+      if (name === 'appData' && (state.appDataPath || state.userDataPath)) {
+        return state.appDataPath || state.userDataPath
+      }
       throw new Error(`electron stub: app.getPath(${name}) is not configured`)
     },
     getVersion: () => '0.0.0-stub',

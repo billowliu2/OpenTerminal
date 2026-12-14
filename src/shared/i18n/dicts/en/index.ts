@@ -1,6 +1,7 @@
 import common from './common'
 import settings from './settings'
 import workspace from './workspace'
+import usage from './usage'
 import terminal from './terminal'
 import ssh from './ssh'
 import panels from './panels'
@@ -12,6 +13,7 @@ export default {
   ...common,
   ...settings,
   ...workspace,
+  ...usage,
   ...terminal,
   ...ssh,
   ...panels,

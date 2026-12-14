@@ -119,6 +119,17 @@ export function notifyUpdate(title: string, content: string): void {
 }
 
 /**
+ * Balloon for one usage alert. Same guards as {@link notifyUpdate} — win32, a
+ * tray to draw on, and no visible window (a user looking at the app already gets
+ * the in-app notification, so showing both would say it twice).
+ */
+export function notifyUsageAlert(title: string, content: string): void {
+  if (process.platform !== 'win32' || !tray) return
+  if (BrowserWindow.getAllWindows()[0]?.isVisible()) return
+  tray.displayBalloon({ iconType: 'warning', title, content })
+}
+
+/**
  * Window close interception. Must be called synchronously from the 'close'
  * event: preventDefault happens before any await on every branch.
  */

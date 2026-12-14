@@ -1,7 +1,12 @@
 import { create } from 'zustand'
 
-/** 工作区模式：终端（本地）/ SSH（远程服务器）。 */
-export type WorkspaceMode = 'terminal' | 'ssh'
+import type { WorkspaceMode } from './workspaceMode'
+
+/**
+ * 工作区模式类型来自 `./workspaceMode`（单一事实源），这里只 re-export，
+ * 免得两份 `WorkspaceMode` 声明各自漂移。
+ */
+export type { WorkspaceMode }
 
 interface WorkspaceModeState {
   mode: WorkspaceMode
@@ -13,7 +18,8 @@ const LS_KEY = 'ot.workspaceMode'
 function readInitial(): WorkspaceMode {
   try {
     const v = window.localStorage.getItem(LS_KEY)
-    return v === 'ssh' ? 'ssh' : 'terminal'
+    if (v === 'ssh' || v === 'usage') return v
+    return 'terminal'
   } catch {
     return 'terminal'
   }

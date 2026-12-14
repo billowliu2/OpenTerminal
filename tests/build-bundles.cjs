@@ -81,7 +81,51 @@ const BUNDLES = [
   // The REAL probe worker as a standalone script the test can spawn in a thread
   // — the pool's terminate path only means something against the shipped
   // implementation, not against a stub.
-  { entry: 'src/main/redosProbeWorker.ts', out: 'tests/.redos-probe-worker.cjs' }
+  { entry: 'src/main/redosProbeWorker.ts', out: 'tests/.redos-probe-worker.cjs' },
+  // Usage workspace: encrypted account store (safeStorage surface is in the stub).
+  { entry: 'src/main/usage/accountsStore.ts', out: 'tests/.usage-accounts.cjs' },
+  // Refresh service: transport, cache, scheduler; the test injects fetchImpl.
+  { entry: 'src/main/usage/refresh.ts', out: 'tests/.usage-refresh.cjs' },
+  // Alert engine: persisted set, restore timers (real ones in the test).
+  { entry: 'src/main/usage/alertEngine.ts', out: 'tests/.usage-alert-engine.cjs' },
+  // Snapshot history store: stable account ids, real temp file, write failures.
+  { entry: 'src/main/usage/snapshots.ts', out: 'tests/.usage-snapshots.cjs' },
+  // Provider registry + all 19 adapters, fed fixture JSON by the test.
+  { entry: 'src/main/usage/providers/registry.ts', out: 'tests/.usage-providers.cjs' },
+  // Nine-channel push adapters: payload shapes, signing, success/failure checks.
+  { entry: 'src/main/usage/webhookChannels.ts', out: 'tests/.usage-webhook-channels.cjs' },
+  // Push store: safeStorage ciphertext / plain: fallback / cooldown / backoff / logs.
+  { entry: 'src/main/usage/pushStore.ts', out: 'tests/.usage-push-store.cjs' },
+  // Sender: 15s timeout, redirect refusal, one transport retry, iLink recovery.
+  { entry: 'src/main/usage/webhookSend.ts', out: 'tests/.usage-webhook-send.cjs' },
+  // Push engine: cooldowns, backoff, serial batches, hourly unref-ed resend.
+  { entry: 'src/main/usage/push.ts', out: 'tests/.usage-push.cjs' },
+  // Agent configuration (P5): three parser/writer pairs, CAS writes, backups and
+  // the model list/probe transports. `electron` stays external because the tests
+  // inject `fetchImpl`; `smol-toml` and `yaml` are bundled so the offline test
+  // exercises the same code the main process runs.
+  {
+    entry: 'src/main/usage/agentConfigService.ts',
+    out: 'tests/.usage-agent-config.cjs',
+    external: ['electron']
+  },
+  // Subscription cards (P7a): the real probes, the two stores and the service.
+  // `electron` stays external because the tests drive the injected seams
+  // (fetchImpl / homeDir / env / execFileImpl / probes) and touch no real home
+  // directory; `smol-toml` bundles so the Devin reader runs for real.
+  {
+    entry: 'tests/usage-subscriptions-entry.mjs',
+    out: 'tests/.usage-subscriptions.cjs',
+    external: ['electron']
+  },
+  // Local agent usage (P6): the real scan service with an injected fake runner.
+  // `electron` stays external because the test drives the injected seams
+  // (runner / cachePath / localCollectors) and touches no real home directory.
+  {
+    entry: 'src/main/usage/localUsage.ts',
+    out: 'tests/.usage-local-usage.cjs',
+    external: ['electron']
+  }
 ]
 
 for (const { entry, out, format = 'cjs', external = [], alias = {} } of BUNDLES) {

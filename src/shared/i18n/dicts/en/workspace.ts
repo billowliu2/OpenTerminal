@@ -22,6 +22,7 @@ const workspace: Record<string, string> = {
   'workspace.rail.connecting': 'Connecting…',
   'workspace.rail.terminalWorkspace': 'Terminal workspace',
   'workspace.rail.sshWorkspace': 'SSH workspace',
+  'workspace.rail.usageWorkspace': 'Plans workspace',
   'workspace.panel.hideSidebar': 'Collapse sidebar',
   'workspace.panel.showSidebar': 'Expand sidebar',
   'workspace.layout.splitRight': 'Split horizontally',

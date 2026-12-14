@@ -49,6 +49,11 @@ tests/.terminal-title.cjs
 tests/.app-log.cjs
 tests/.redos-validator.cjs
 tests/.redos-probe-worker.cjs
+tests/.usage-accounts.cjs
+tests/.usage-refresh.cjs
+tests/.usage-alert-engine.cjs
+tests/.usage-snapshots.cjs
+tests/.usage-providers.cjs
 release/
 
 # stray local test artifacts
@@ -65,3 +70,10 @@ tmp-test*
 
 # agent session scratch (SDD plans/reports/smoke artifacts)
 .superpowers/
+tests/.usage-webhook-channels.cjs
+tests/.usage-push-store.cjs
+tests/.usage-webhook-send.cjs
+tests/.usage-push.cjs
+tests/.usage-agent-*.cjs
+tests/.usage-local-usage.cjs
+tests/.usage-subscriptions.cjs

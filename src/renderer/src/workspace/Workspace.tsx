@@ -5,6 +5,7 @@ import type { MenuProps } from 'antd'
 import {
   CloudServerOutlined,
   CodeOutlined,
+  DashboardOutlined,
   LayoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -31,6 +32,7 @@ import { DEFAULT_LANGUAGE, t, tFor, type Language } from '@shared/i18n'
 import { nextTerminalTitle, retitleAutoTitles } from '@shared/terminalTitle'
 import { ConnectionSidebar } from '../connections/ConnectionSidebar'
 import type { ConnectionSidebarHandle } from '../connections/ConnectionSidebar'
+import { UsageWorkspace } from '../usage/UsageWorkspace'
 import { ConnectFlow } from './ConnectFlow'
 import { HostKeyModal } from './HostKeyModal'
 import { TerminalPanel } from './TerminalPanel'
@@ -245,9 +247,18 @@ function breakIdCoincidence(layout: unknown): RenamedLayout {
   return { layout: next, renames }
 }
 
-/** The dockview api that owns a given workspace mode. */
+/**
+ * The dockview api that owns a given workspace mode.
+ *
+ * The usage (plans) workspace is NOT a dockview — it is a plain React page with
+ * no panels and no active panel — so it has no api at all. Returning the ssh
+ * api there would make the active-panel sync, the Ctrl+PgUp/PgDn panel cycle
+ * and the template-apply cleanup act on a hidden dockview.
+ */
 function apiOfMode(mode: WorkspaceMode, terminalApi: DockviewApi | undefined, sshApi: DockviewApi | undefined): DockviewApi | undefined {
-  return mode === 'terminal' ? terminalApi : sshApi
+  if (mode === 'terminal') return terminalApi
+  if (mode === 'ssh') return sshApi
+  return undefined
 }
 
 /** Shared per-mode right-header actions (the "＋" creates a terminal in the
@@ -636,7 +647,13 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         const restoreOn = useSettingsStore.getState().settings.system.restoreSession !== false
         const snapshot = restoreOn ? await window.api.getSessionState().catch(() => null) : null
         if (cancelled) return
-        const restorable = Boolean(snapshot && (snapshot.layouts.terminal || snapshot.panels.length > 0))
+        // A plans (usage) snapshot carries no panels and no dockview layouts —
+        // it is still worth restoring, because it is the only record of the
+        // workspace the user was in. Restoring it also skips the "seed a
+        // terminal" step below, which would switch back to the terminal mode.
+        const restorable = Boolean(
+          snapshot && (snapshot.layouts.terminal || snapshot.panels.length > 0 || snapshot.mode === 'usage')
+        )
         const restored = snapshot && restorable ? await restoreFromSnapshot(snapshot) : false
         if (cancelled) return
         if (!restored && !current.panels.some((p) => sessionIdOf(p))) await addTerminal()
@@ -1293,7 +1310,7 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         layoutMenu={layoutMenu}
       />
       <div className="workspace-body">
-        {sidebarOpen && (
+        {sidebarOpen && workspaceMode !== 'usage' && (
           <ConnectionSidebar
             ref={sidebarRef}
             className="connections-sidebar"
@@ -1349,6 +1366,10 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
                 </div>
               </div>
             )}
+          </div>
+          {/* Plans (usage) workspace — a plain React page, not a dockview. */}
+          <div className={workspaceMode === 'usage' ? 'workspace-dockview-container' : 'workspace-dockview-container is-hidden'}>
+            <UsageWorkspace />
           </div>
         </div>
       </div>
@@ -1516,8 +1537,9 @@ function WorkspaceBroadcastPopover({
  * Top: workspace actions; bottom: settings.
  *
  * Memoized: the workspace re-renders on every session/panel change, and the
- * rail only depends on sidebar visibility, the connecting spinner and the
- * (memoized) layout menu, so the shallow compare lets it skip those renders.
+ * rail only depends on sidebar visibility, the connecting spinner, the current
+ * workspace mode and the (memoized) layout menu, so the shallow compare lets
+ * it skip those renders.
  */
 const IconRail = memo(function IconRail({
   onOpenSettings,
@@ -1534,17 +1556,25 @@ const IconRail = memo(function IconRail({
   connecting: boolean
   layoutMenu: MenuProps
 }): React.JSX.Element {
+  // The plans (usage) workspace is a plain page, not a terminal workspace: the
+  // sidebar, the "new terminal" action and the layout menu all drive dockview
+  // panels and mean nothing there, so they are hidden in that mode.
+  const isUsage = useWorkspaceModeStore((s) => s.mode) === 'usage'
   return (
     <div className="workspace-rail">
-      <RailButton
-        title={sidebarOpen ? t('workspace.rail.hideSidebar') : t('workspace.rail.showSidebar')}
-        icon={sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-        onClick={onToggleSidebar}
-      />
-      <div className="workspace-rail-divider" />
-      <RailButton title={t('workspace.newTerminal')} icon={<PlusOutlined />} onClick={onNewTerminal} />
-      <LayoutFlyout menu={layoutMenu} />
-      <div className="workspace-rail-divider" />
+      {!isUsage && (
+        <>
+          <RailButton
+            title={sidebarOpen ? t('workspace.rail.hideSidebar') : t('workspace.rail.showSidebar')}
+            icon={sidebarOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+            onClick={onToggleSidebar}
+          />
+          <div className="workspace-rail-divider" />
+          <RailButton title={t('workspace.newTerminal')} icon={<PlusOutlined />} onClick={onNewTerminal} />
+          <LayoutFlyout menu={layoutMenu} />
+          <div className="workspace-rail-divider" />
+        </>
+      )}
       <ModeRailButtons onToggleSidebar={onToggleSidebar} />
       <div className="workspace-rail-spacer" />
       {connecting && (
@@ -1557,7 +1587,7 @@ const IconRail = memo(function IconRail({
   )
 })
 
-/** M6.1: terminal / SSH workspace entries in the icon rail. 双击当前工作区按钮 = 收展侧栏。 */
+/** M6.1: terminal / SSH / plans workspace entries in the icon rail. 双击当前工作区按钮 = 收展侧栏。 */
 function ModeRailButtons({ onToggleSidebar }: { onToggleSidebar: () => void }): React.JSX.Element {
   const mode = useWorkspaceModeStore((s) => s.mode)
   const setMode = useWorkspaceModeStore((s) => s.setMode)
@@ -1588,6 +1618,12 @@ function ModeRailButtons({ onToggleSidebar }: { onToggleSidebar: () => void }): 
         icon={<CloudServerOutlined />}
         active={mode === 'ssh'}
         onClick={handleModeClick('ssh')}
+      />
+      <RailButton
+        title={t('workspace.rail.usageWorkspace')}
+        icon={<DashboardOutlined />}
+        active={mode === 'usage'}
+        onClick={handleModeClick('usage')}
       />
     </>
   )

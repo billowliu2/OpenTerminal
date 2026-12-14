@@ -12,6 +12,10 @@ asar: true
 asarUnpack:
   - "**/node_modules/@lydell/node-pty/**"
   - "**/node_modules/ssh2/**"
+  # tokscale's binary lives in the platform optional dependency
+  # (@tokscale/cli-<platform>-<arch>); spawn cannot execute it from inside the
+  # asar archive.
+  - "**/node_modules/@tokscale/**"
 
 # @lydell/node-pty ships prebuilt binaries; do not trigger a rebuild.
 npmRebuild: false

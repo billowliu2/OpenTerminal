@@ -118,6 +118,67 @@ export const Ipc = {
   /** renderer -> main: append one line to the diagnostic app log (fire-and-forget) */
   APP_LOG: 'app:log',
 
+  // ---- usage workspace (plans: accounts + provider refresh) ----
+  /** renderer pulls the provider metadata; adapters stay in the main process */
+  USAGE_PROVIDERS: 'usage:providers',
+  USAGE_LIST: 'usage:list',
+  USAGE_SAVE: 'usage:save',
+  USAGE_DELETE: 'usage:delete',
+  /** save-before test: no disk write, no cache, no broadcast */
+  USAGE_TEST: 'usage:test',
+  USAGE_REFRESH: 'usage:refresh',
+  USAGE_GET_STATE: 'usage:getState',
+  /** renderer asks for snapshot history by CURRENT public account keys */
+  USAGE_GET_SNAPSHOTS: 'usage:getSnapshots',
+  USAGE_SET_SETTINGS: 'usage:setSettings',
+  /** main -> renderer broadcast: UsageState */
+  USAGE_CHANGED: 'usage:changed',
+  /** Alert center state (alerts + live unread count; never `newAlerts`) */
+  USAGE_ALERTS_GET_STATE: 'usage:alerts:getState',
+  /** mark one alert (or 'all') read; resolves with the new state */
+  USAGE_ALERTS_READ: 'usage:alerts:read',
+  USAGE_ALERTS_SETTINGS_GET: 'usage:alerts:settingsGet',
+  /** partial alert-settings patch, deep-merged and persisted */
+  USAGE_ALERTS_SETTINGS_SET: 'usage:alerts:settingsSet',
+  /** main -> renderer broadcast: { alerts, newAlerts } */
+  USAGE_ALERTS_CHANGED: 'usage:alerts:changed',
+  /** Alert push (P4b): the main process owns every credential and every send */
+  USAGE_PUSH_SETTINGS_GET: 'usage:push:settingsGet',
+  /** partial channel patch; empty fields keep stored values, clearSecrets drops them */
+  USAGE_PUSH_SETTINGS_SET: 'usage:push:settingsSet',
+  /** one manual test through a configured channel (bypasses cooldown/backoff) */
+  USAGE_PUSH_TEST: 'usage:push:test',
+  USAGE_PUSH_LOGS_GET: 'usage:push:logsGet',
+  USAGE_PUSH_LOGS_CLEAR: 'usage:push:logsClear',
+  /** 本机智能体用量（P6）：读上次扫描的缓存（首屏即画，含 scannedAt） */
+  USAGE_LOCAL_GET: 'usage:local:get',
+  /** 触发一次主进程扫描；并发调用共享同一个 inflight */
+  USAGE_LOCAL_SCAN: 'usage:local:scan',
+  /** Official subscription cards (P7): settings + last known-good snapshot */
+  USAGE_SUBSCRIPTIONS_GET: 'usage:subscriptions:get',
+  /** update `enabled` / `order`; returns the new public settings */
+  USAGE_SUBSCRIPTIONS_SET_SETTINGS: 'usage:subscriptions:setSettings',
+  /** probe one card (`cardKey`, `force?`); resolves with that card's reading */
+  USAGE_SUBSCRIPTIONS_PROBE: 'usage:subscriptions:probe',
+  /** encrypt + store a manually pasted credential (cookie / cURL) */
+  USAGE_SUBSCRIPTIONS_SET_CREDENTIAL: 'usage:subscriptions:setCredential',
+  /** drop one manually pasted credential and its cached reading */
+  USAGE_SUBSCRIPTIONS_CLEAR_CREDENTIAL: 'usage:subscriptions:clearCredential',
+
+  // ---- agent configuration (P5: read/edit the local coding agents' provider setup) ----
+  /** renderer -> main: read one agent's config file (never carries plaintext keys) */
+  AGENT_CONFIG_READ: 'agentConfig:read',
+  /** renderer -> main: plaintext credential of exactly one provider, on demand */
+  AGENT_CONFIG_REVEAL: 'agentConfig:reveal',
+  /** renderer -> main: create/update a provider, CAS-guarded by `revision` */
+  AGENT_CONFIG_SAVE: 'agentConfig:save',
+  /** renderer -> main: delete a provider and clear the pointers into it */
+  AGENT_CONFIG_REMOVE: 'agentConfig:remove',
+  /** renderer -> main: ask a provider which models it serves (live request) */
+  AGENT_CONFIG_LIST_MODELS: 'agentConfig:listModels',
+  /** renderer -> main: one minimal live request through a configured model */
+  AGENT_CONFIG_TEST_MODEL: 'agentConfig:testModel',
+
   // ---- updater (check/download/install + state broadcast) ----
   UPDATE_CHECK: 'update:check',
   UPDATE_DOWNLOAD: 'update:download',
@@ -225,7 +286,8 @@ export interface SessionPanelState {
 export interface SessionSnapshot {
   version: 1
   savedAt: number
-  mode: 'terminal' | 'ssh'
+  /** Which workspace the user was in. `usage` (plans) has no dockview layout. */
+  mode: 'terminal' | 'ssh' | 'usage'
   layouts: { terminal?: unknown; ssh?: unknown }
   panels: SessionPanelState[]
   /** newest cwd among local panes — seeds brand-new terminals */

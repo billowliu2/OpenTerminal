@@ -5,6 +5,13 @@ import type { AppApi } from '@shared/api'
 import type { LockSettingsState } from '@shared/ipc'
 import { PROBE_VERSION } from '@shared/redosProbes'
 import { DEFAULT_SETTINGS, FONT_LIMITS } from '@shared/settings'
+import { USAGE_DEFAULT_SETTINGS } from '@shared/usage'
+import {
+  DEFAULT_ENABLED_SUBSCRIPTIONS,
+  sanitizeSubscriptionSettings
+} from '@shared/usage/subscriptionCards'
+import { DEFAULT_USAGE_ALERT_SETTINGS } from '@shared/usage/alerts'
+import { defaultPushSettings } from '@shared/usage/push'
 import { getThemeById } from '@shared/theme'
 import App from './App'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -221,6 +228,98 @@ if (typeof window !== 'undefined' && !window.api) {
       quarantined: 0
     }),
     onRuleValidationState: () => noop,
+    usageProviders: async () => [],
+    usageList: async () => [],
+    usageSave: async (input) => ({
+      id: input.id || stubId(),
+      providerId: input.providerId,
+      label: input.label,
+      regionId: input.regionId,
+      enabled: input.enabled,
+      hasKey: (input.apiKey ?? '').length > 0
+    }),
+    usageDelete: async () => undefined,
+    usageTest: async () => ({ status: 'unconfigured' as const }),
+    usageRefresh: async () => ({}),
+    usageGetState: async () => ({
+      accounts: [],
+      results: {},
+      settings: { ...USAGE_DEFAULT_SETTINGS }
+    }),
+    usageGetSnapshots: async () => ({}),
+    usageSetSettings: async (partial) => ({
+      ...USAGE_DEFAULT_SETTINGS,
+      ...partial,
+      alerts: { ...USAGE_DEFAULT_SETTINGS.alerts, ...partial.alerts }
+    }),
+    onUsageChanged: () => noop,
+    usageAlertsGetState: async () => ({ alerts: [], unread: 0 }),
+    usageAlertsRead: async () => ({ alerts: [], unread: 0 }),
+    usageAlertsSettingsGet: async () => ({ ...DEFAULT_USAGE_ALERT_SETTINGS }),
+    usageAlertsSettingsSet: async (partial) => ({
+      ...DEFAULT_USAGE_ALERT_SETTINGS,
+      ...partial,
+      thresholds: { ...DEFAULT_USAGE_ALERT_SETTINGS.thresholds, ...partial.thresholds }
+    }),
+    onUsageAlertsChanged: () => noop,
+    // P4b: a plain browser page has no main process to hold credentials or
+    // send webhooks, so the stub reports every channel unconfigured instead of
+    // pretending a test could run.
+    usagePushSettingsGet: async () => defaultPushSettings(),
+    usagePushSettingsSet: async () => defaultPushSettings(),
+    usagePushTest: async () => ({ ok: false, status: 0, error: 'unavailable' }),
+    usagePushLogsGet: async () => [],
+    usagePushLogsClear: async () => undefined,
+    // P6: a browser page has no main process, so there is no local scan and no
+    // cache — the card shows its desktop-only empty state rather than zeroes.
+    // P7a: a plain browser page has no main process to hold credentials or run
+    // probes, so the card list is served from the same sanitizer the desktop
+    // build uses and every probe reports "unavailable".
+    usageSubscriptionsGet: async () => ({
+      settings: sanitizeSubscriptionSettings({
+        enabled: [...DEFAULT_ENABLED_SUBSCRIPTIONS]
+      }),
+      snapshot: {}
+    }),
+    usageSubscriptionsSetSettings: async (partial) => sanitizeSubscriptionSettings(partial),
+    usageSubscriptionsProbe: async (cardKey) => ({
+      key: cardKey,
+      at: Date.now(),
+      result: { available: false, reason: 'unsupported-platform' }
+    }),
+    usageSubscriptionsSetCredential: async () => ({ ok: false, reason: 'no-keystore' }),
+    usageSubscriptionsClearCredential: async () => undefined,
+    usageLocalGet: async () => null,
+    usageLocalScan: async () => ({
+      error: 'local scan is unavailable in the browser build',
+      binaryAvailable: false
+    }),
+    // P5: a plain browser page has no filesystem to configure agents on. The
+    // stub reports "not installed" instead of pretending there is a config.
+    agentConfigRead: async (agent) => ({
+      agent,
+      installed: false,
+      configPath: null,
+      revision: '',
+      globals: {},
+      providers: [],
+      cliAvailable: false,
+      note: 'browser-unavailable',
+      candidates: []
+    }),
+    agentConfigReveal: async () => ({ ok: false, message: 'browser-unavailable' }),
+    agentConfigSave: async () => ({
+      ok: false,
+      reason: 'missing' as const,
+      message: 'browser-unavailable'
+    }),
+    agentConfigRemove: async () => ({
+      ok: false,
+      reason: 'missing' as const,
+      message: 'browser-unavailable'
+    }),
+    agentConfigListModels: async () => ({ ok: false, message: 'browser-unavailable' }),
+    agentConfigTestModel: async () => ({ ok: false, message: 'browser-unavailable' }),
     listLayouts: async () => [],
     getLayout: async () => null,
     saveLayout: async () => undefined,

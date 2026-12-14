@@ -9,6 +9,7 @@
  *   common    — i18n plumbing: language names, generic buttons/status
  *   settings  — the settings dialog (font/cursor/render/highlight/theme/system/about)
  *   workspace — workspace shell: sidebar, tabs, layout menu, split, empty state
+ *   usage    — plans workspace: section navigation and empty states
  *   terminal  — terminal view internals: context menu, search, paste confirm, toolbar
  *   ssh       — ssh connections, host key prompt, file panel, zmodem, monitor
  *   panels    — command panel, session-log panel, transfer panel

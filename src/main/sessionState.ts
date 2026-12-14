@@ -36,7 +36,11 @@ function sanitize(raw: unknown): SessionSnapshot | null {
   if (!isRecord(raw)) return null
   const layouts = isRecord(raw.layouts) ? raw.layouts : {}
   const panels = Array.isArray(raw.panels) ? raw.panels.filter(isPanel).slice(0, MAX_PANELS) : []
-  if (panels.length === 0 && !layouts.terminal && !layouts.ssh) return null
+  const mode: SessionSnapshot['mode'] = raw.mode === 'ssh' ? 'ssh' : raw.mode === 'usage' ? 'usage' : 'terminal'
+  // A usage (plans) workspace snapshot legitimately carries NO panels and NO
+  // dockview layouts — that is what a user who only ever visits the plans
+  // workspace leaves behind. Dropping it would lose the mode they were in.
+  if (panels.length === 0 && !layouts.terminal && !layouts.ssh && mode !== 'usage') return null
 
   const encode = (value: unknown): unknown => {
     if (value === undefined || value === null) return undefined
@@ -53,7 +57,7 @@ function sanitize(raw: unknown): SessionSnapshot | null {
   return {
     version: 1,
     savedAt: typeof raw.savedAt === 'number' ? raw.savedAt : Date.now(),
-    mode: raw.mode === 'ssh' ? 'ssh' : 'terminal',
+    mode,
     layouts: { terminal: encode(layouts.terminal), ssh: encode(layouts.ssh) },
     panels,
     lastLocalCwd: typeof raw.lastLocalCwd === 'string' ? raw.lastLocalCwd : undefined

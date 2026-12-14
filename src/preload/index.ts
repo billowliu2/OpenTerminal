@@ -13,6 +13,19 @@ import type {
 } from '../shared/connections'
 import type { SysinfoMeta, SysinfoSample } from '../shared/sysinfo'
 import type { TransferProgressEvent } from '../shared/sftp'
+import type {
+  UsageAccountInput,
+  UsageAlertChangedEvent,
+  UsageAlertSettings,
+  UsageSettings,
+  UsageState
+} from '../shared/usage'
+import type { PushChannelId, PushSettingsUpdate } from '../shared/usage/push'
+import type { SubscriptionSettings } from '../shared/usage/subscriptionCards'
+import type {
+  AgentId,
+  AgentProviderInput
+} from '../shared/usage/agentConfig'
 
 const api: AppApi = {
   appInfo: () => ipcRenderer.invoke(Ipc.APP_INFO),
@@ -131,6 +144,71 @@ const api: AppApi = {
   },
 
   listFonts: () => ipcRenderer.invoke(Ipc.FONTS_LIST),
+
+  usageProviders: () => ipcRenderer.invoke(Ipc.USAGE_PROVIDERS),
+  usageList: () => ipcRenderer.invoke(Ipc.USAGE_LIST),
+  usageSave: (input: UsageAccountInput) => ipcRenderer.invoke(Ipc.USAGE_SAVE, input),
+  usageDelete: (id: string) => ipcRenderer.invoke(Ipc.USAGE_DELETE, id),
+  usageTest: (providerId: string, apiKey: string, regionId?: string) =>
+    ipcRenderer.invoke(Ipc.USAGE_TEST, providerId, apiKey, regionId),
+  usageRefresh: () => ipcRenderer.invoke(Ipc.USAGE_REFRESH),
+  usageGetState: () => ipcRenderer.invoke(Ipc.USAGE_GET_STATE),
+  usageGetSnapshots: (accountKeys: string[], days: number | null) =>
+    ipcRenderer.invoke(Ipc.USAGE_GET_SNAPSHOTS, accountKeys, days),
+  usageSetSettings: (partial: Partial<UsageSettings>) =>
+    ipcRenderer.invoke(Ipc.USAGE_SET_SETTINGS, partial),
+  onUsageChanged: (cb: (state: UsageState) => void) => {
+    const listener = (_: unknown, state: UsageState): void => cb(state)
+    ipcRenderer.on(Ipc.USAGE_CHANGED, listener)
+    return () => ipcRenderer.removeListener(Ipc.USAGE_CHANGED, listener)
+  },
+
+  usageAlertsGetState: () => ipcRenderer.invoke(Ipc.USAGE_ALERTS_GET_STATE),
+  usageAlertsRead: (target: string | 'all') => ipcRenderer.invoke(Ipc.USAGE_ALERTS_READ, target),
+  usageAlertsSettingsGet: () => ipcRenderer.invoke(Ipc.USAGE_ALERTS_SETTINGS_GET),
+  usageAlertsSettingsSet: (partial: Partial<UsageAlertSettings>) =>
+    ipcRenderer.invoke(Ipc.USAGE_ALERTS_SETTINGS_SET, partial),
+  onUsageAlertsChanged: (cb: (event: UsageAlertChangedEvent) => void) => {
+    const listener = (_: unknown, event: UsageAlertChangedEvent): void => cb(event)
+    ipcRenderer.on(Ipc.USAGE_ALERTS_CHANGED, listener)
+    return () => ipcRenderer.removeListener(Ipc.USAGE_ALERTS_CHANGED, listener)
+  },
+
+  usagePushSettingsGet: () => ipcRenderer.invoke(Ipc.USAGE_PUSH_SETTINGS_GET),
+  usagePushSettingsSet: (update: PushSettingsUpdate) =>
+    ipcRenderer.invoke(Ipc.USAGE_PUSH_SETTINGS_SET, update),
+  usagePushTest: (channel: PushChannelId) => ipcRenderer.invoke(Ipc.USAGE_PUSH_TEST, channel),
+  usagePushLogsGet: () => ipcRenderer.invoke(Ipc.USAGE_PUSH_LOGS_GET),
+  usagePushLogsClear: () => ipcRenderer.invoke(Ipc.USAGE_PUSH_LOGS_CLEAR),
+
+  usageLocalGet: () => ipcRenderer.invoke(Ipc.USAGE_LOCAL_GET),
+  usageLocalScan: () => ipcRenderer.invoke(Ipc.USAGE_LOCAL_SCAN),
+
+  usageSubscriptionsGet: () => ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_GET),
+  usageSubscriptionsSetSettings: (
+    partial: Partial<Pick<SubscriptionSettings, 'enabled' | 'order'>>
+  ) => ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_SET_SETTINGS, partial),
+  usageSubscriptionsProbe: (cardKey: string, force?: boolean) =>
+    ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_PROBE, cardKey, force),
+  usageSubscriptionsSetCredential: (cardKey: string, rawText: string) =>
+    ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_SET_CREDENTIAL, cardKey, rawText),
+  usageSubscriptionsClearCredential: (cardKey: string) =>
+    ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_CLEAR_CREDENTIAL, cardKey),
+
+  agentConfigRead: (agent: AgentId) => ipcRenderer.invoke(Ipc.AGENT_CONFIG_READ, agent),
+  agentConfigReveal: (agent: AgentId, providerId: string) =>
+    ipcRenderer.invoke(Ipc.AGENT_CONFIG_REVEAL, agent, providerId),
+  agentConfigSave: (agent: AgentId, revision: string, input: AgentProviderInput) =>
+    ipcRenderer.invoke(Ipc.AGENT_CONFIG_SAVE, agent, revision, input),
+  agentConfigRemove: (agent: AgentId, revision: string, providerId: string) =>
+    ipcRenderer.invoke(Ipc.AGENT_CONFIG_REMOVE, agent, revision, providerId),
+  agentConfigListModels: (
+    agent: AgentId,
+    providerId: string,
+    override?: { baseUrl?: string; apiKey?: string; protocol?: string }
+  ) => ipcRenderer.invoke(Ipc.AGENT_CONFIG_LIST_MODELS, agent, providerId, override),
+  agentConfigTestModel: (agent: AgentId, providerId: string, modelId: string) =>
+    ipcRenderer.invoke(Ipc.AGENT_CONFIG_TEST_MODEL, agent, providerId, modelId),
 
   validateRules: (request: RuleValidationRequest) => ipcRenderer.invoke(Ipc.RULE_VALIDATE, request),
   getRuleValidationState: () => ipcRenderer.invoke(Ipc.RULE_VALIDATION_STATE_GET),

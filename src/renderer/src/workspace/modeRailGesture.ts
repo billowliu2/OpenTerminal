@@ -1,12 +1,12 @@
 /**
- * 图标栏模式按钮（终端工作区 / SSH 工作区）的单击·双击手势判定。
+ * 图标栏模式按钮（终端工作区 / SSH 工作区 / 套餐工作区）的单击·双击手势判定。
  * 零 import 纯模块 —— tests/mode-rail-gesture.mjs 经 Node 原生类型剥离直连本文件。
  *
  * 浏览器双击时序是 click(detail=1) → click(detail=2) → dblclick，且 detail=2 到达时
  * store 里的模式已被第一击更新，所以调用方必须在 detail===1 时把「手势前模式」存进 ref、
  * detail===2 时传入本函数比对 —— 绝不能在第二击时读当前 store 值。
  */
-export type RailMode = 'terminal' | 'ssh'
+export type RailMode = 'terminal' | 'ssh' | 'usage'
 
 export type ModeClickAction = 'switch' | 'toggle-sidebar' | 'noop'
 

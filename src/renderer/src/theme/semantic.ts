@@ -118,7 +118,21 @@ export const SEMANTIC = {
   scrollbar: 'rgba(125, 145, 170, 0.5)',
   scrollbarActive: 'rgba(150, 172, 200, 0.7)',
   shadow: 'rgba(0, 0, 0, 0.45)',
-  focusRing: 'rgba(59, 142, 234, 0.2)'
+  focusRing: 'rgba(59, 142, 234, 0.2)',
+  // Categorical chart series. Dark values are the source project's dark block
+  // (Coding-Usage index.css), brightened for a dark card background.
+  chart1: '#818cf8',
+  chart2: '#2dd4bf',
+  chart3: '#fbbf24',
+  chart4: '#f472b6',
+  chart5: '#a78bfa',
+  chart6: '#38bdf8',
+  chart7: '#a3e635',
+  chart8: '#fb923c',
+  // Stacked-composition ramp: ONE hue in three steps.
+  stackCache: '#3d4189',
+  stackInput: '#767ae4',
+  stackOutput: '#b0b3ff'
 } as const
 
 /**
@@ -173,6 +187,17 @@ export type OtVarName =
   | '--ot-scrollbar-active'
   | '--ot-shadow'
   | '--ot-focus-ring'
+  | '--ot-chart-1'
+  | '--ot-chart-2'
+  | '--ot-chart-3'
+  | '--ot-chart-4'
+  | '--ot-chart-5'
+  | '--ot-chart-6'
+  | '--ot-chart-7'
+  | '--ot-chart-8'
+  | '--ot-stack-cache'
+  | '--ot-stack-input'
+  | '--ot-stack-output'
 
 /** semanticVars() result. `color-scheme` is not an --ot-* variable but rides
  *  along so native scrollbars and form controls follow the same switch. */
@@ -205,6 +230,17 @@ export function semanticVars(colors: ThemeLike, light: boolean): SemanticVars {
       '--ot-scrollbar-active': SEMANTIC.scrollbarActive,
       '--ot-shadow': SEMANTIC.shadow,
       '--ot-focus-ring': SEMANTIC.focusRing,
+      '--ot-chart-1': SEMANTIC.chart1,
+      '--ot-chart-2': SEMANTIC.chart2,
+      '--ot-chart-3': SEMANTIC.chart3,
+      '--ot-chart-4': SEMANTIC.chart4,
+      '--ot-chart-5': SEMANTIC.chart5,
+      '--ot-chart-6': SEMANTIC.chart6,
+      '--ot-chart-7': SEMANTIC.chart7,
+      '--ot-chart-8': SEMANTIC.chart8,
+      '--ot-stack-cache': SEMANTIC.stackCache,
+      '--ot-stack-input': SEMANTIC.stackInput,
+      '--ot-stack-output': SEMANTIC.stackOutput,
       'color-scheme': 'dark'
     }
   }
@@ -229,6 +265,20 @@ export function semanticVars(colors: ThemeLike, light: boolean): SemanticVars {
     '--ot-scrollbar-active': 'rgba(0, 0, 0, 0.45)',
     '--ot-shadow': 'rgba(0, 0, 0, 0.15)',
     '--ot-focus-ring': SEMANTIC.focusRing,
+    // Chart series are non-text marks, so WCAG's 3:1 threshold applies. The
+    // dark anchors are pressed toward the light surface until they clear it;
+    // no colour is hand-picked here, so a future anchor change re-derives.
+    '--ot-chart-1': ensureContrast(SEMANTIC.chart1, bg, 3),
+    '--ot-chart-2': ensureContrast(SEMANTIC.chart2, bg, 3),
+    '--ot-chart-3': ensureContrast(SEMANTIC.chart3, bg, 3),
+    '--ot-chart-4': ensureContrast(SEMANTIC.chart4, bg, 3),
+    '--ot-chart-5': ensureContrast(SEMANTIC.chart5, bg, 3),
+    '--ot-chart-6': ensureContrast(SEMANTIC.chart6, bg, 3),
+    '--ot-chart-7': ensureContrast(SEMANTIC.chart7, bg, 3),
+    '--ot-chart-8': ensureContrast(SEMANTIC.chart8, bg, 3),
+    '--ot-stack-cache': ensureContrast(SEMANTIC.stackCache, bg, 3),
+    '--ot-stack-input': ensureContrast(SEMANTIC.stackInput, bg, 3),
+    '--ot-stack-output': ensureContrast(SEMANTIC.stackOutput, bg, 3),
     'color-scheme': 'light'
   }
 }

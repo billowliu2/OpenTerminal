@@ -22,6 +22,7 @@ const workspace: Record<string, string> = {
   'workspace.rail.connecting': '接続中…',
   'workspace.rail.terminalWorkspace': 'ターミナルワークスペース',
   'workspace.rail.sshWorkspace': 'SSH ワークスペース',
+  'workspace.rail.usageWorkspace': 'プラン ワークスペース',
   'workspace.panel.hideSidebar': 'サイドバーを折りたたむ',
   'workspace.panel.showSidebar': 'サイドバーを展開',
   'workspace.layout.splitRight': '左右に分割',

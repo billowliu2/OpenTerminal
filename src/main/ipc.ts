@@ -1,4 +1,4 @@
-import { app, ipcMain, shell } from 'electron'
+import { app, ipcMain, net, shell } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import fontList from 'font-list'
 import { homedir } from 'os'
@@ -6,8 +6,16 @@ import { statSync } from 'fs'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { Ipc, type AppInfo, type LayoutMeta, type PtyCreateOptions } from '../shared/ipc'
-import { t } from '../shared/i18n'
+import { getLanguage, t, tFor } from '../shared/i18n'
 import type { HostKeyAction, SessionOpenOptions, SshConnection, SshConnectionInput } from '../shared/connections'
+import type { UsageAccountInput, UsageSettings } from '../shared/usage'
+import type { UsageAlertChangedEvent, UsageAlertSettings } from '../shared/usage/alerts'
+import {
+  isRecord,
+  parseProviderInput,
+  toAgentId
+} from '../shared/usage/agentConfig'
+import { alertDetail, alertTitle } from '../shared/usage/alertText'
 import { devRendererUrl } from './devEnv'
 import { getLayout, listLayouts, saveLayout, deleteLayout } from './layouts'
 import { startPolling, stopPolling } from './sysinfo'
@@ -18,6 +26,26 @@ import { currentRuntimeKey } from './ruleRuntime'
 import { registerSessionStateIpc } from './sessionState'
 import { normalizeReportedCwd, resolveCwd } from './cwd'
 import { ConnectionsStore, defaultConnectionsPath } from './connectionsStore'
+import { UsageAccountsStore, defaultUsageAccountsPath } from './usage/accountsStore'
+import { createUsageService, defaultUsageAlertsPath } from './usage/refresh'
+import { createLocalUsageService } from './usage/localUsage'
+import { createSubscriptionQuotaService } from './usage/subscriptions/service'
+import { subscriptionAlertSources } from '../shared/usage/subscriptionAlerts'
+import { execFile as execFileCb } from 'node:child_process'
+import { UsagePushStore, defaultUsagePushPath } from './usage/pushStore'
+import { createPushEngine, type PushEngine } from './usage/push'
+import { createWebhookSender } from './usage/webhookSend'
+import { createIlinkSession } from './usage/weixinSession'
+import { notifyUsageAlert } from './tray'
+import { getProviderMeta } from './usage/providers/registry'
+import {
+  listAgentProviderModels,
+  readAgentConfig,
+  removeAgentProvider,
+  revealAgentKey,
+  saveAgentProvider,
+  testAgentModel
+} from './usage/agentConfigService'
 import { KnownHostsStore, defaultKnownHostsPath } from './knownHosts'
 import { resolveHostKey } from './ssh'
 import {
@@ -130,6 +158,136 @@ export function registerIpc(): void {
   const connectionsStore = new ConnectionsStore(defaultConnectionsPath(app.getPath('userData')))
   const knownHostsStore = new KnownHostsStore(defaultKnownHostsPath(app.getPath('userData')))
   const cmds = getCommandsStore()
+  const userData = app.getPath('userData')
+  const pushStore = new UsagePushStore(defaultUsagePushPath(userData))
+  const ilinkSession = createIlinkSession({
+    fetchImpl: (url, init) => net.fetch(url, init),
+    cursorPath: `${userData}/weixin-ilink-cursor.json`
+  })
+  const sendWebhook = createWebhookSender({ ilink: ilinkSession })
+  /**
+   * Assigned right after the usage service exists: the alert callback below
+   * runs later (never during construction), and the indirection keeps the
+   * callback from referring to a const that is still in its temporal dead zone.
+   */
+  let offerAlerts: PushEngine['offerAlerts'] | undefined
+  const logPushFailure = (error: unknown): void => {
+    void appLog(
+      'main',
+      `usage push: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  /**
+   * P7a: the subscription-card service is created BEFORE the usage service so
+   * `getExtraAlertSources` can read its snapshot on every derive round; its
+   * `onSnapshotUpdated` hook is wired afterwards (the probe only runs on a
+   * renderer request, long after both exist).
+   */
+  let subscriptionRederive: (() => void) | null = null
+  const subscriptionService = createSubscriptionQuotaService({
+    userDataPath: userData,
+    fetchImpl: (url, init) => net.fetch(url, init),
+    homeDir: homedir(),
+    env: process.env,
+    appDataDir: app.getPath('appData'),
+    localAppDataDir: process.env.LOCALAPPDATA,
+    execFileImpl: (file, args, options) =>
+      new Promise((resolve, reject) => {
+        execFileCb(
+          file,
+          [...args],
+          { timeout: options.timeout, windowsHide: options.windowsHide, maxBuffer: options.maxBuffer },
+          (error, stdout) => {
+            if (error) reject(Object.assign(error, { stdout: String(stdout ?? '') }))
+            else resolve({ stdout: String(stdout ?? ''), stderr: '' })
+          }
+        )
+      }),
+    // Assigned once the usage service exists (below): a successful probe must
+    // re-derive the alert set so the new window joins it immediately.
+    onSnapshotUpdated: (key: string) => {
+      void key
+      subscriptionRederive?.()
+    },
+    onError: (scope, error) => {
+      void appLog(
+        'main',
+        `usage subscriptions ${scope}: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  })
+  const usageService = createUsageService({
+    accountsStore: new UsageAccountsStore(defaultUsageAccountsPath(userData)),
+    alertsPath: defaultUsageAlertsPath(userData),
+    // Subscription windows join the alert set through this hook (P7a). The
+    // enabled set is the user's card list — a disabled card never speaks.
+    getExtraAlertSources: (at) =>
+      subscriptionAlertSources(
+        subscriptionService.getSnapshot(),
+        new Set(subscriptionService.getSettings().enabled),
+        at
+      ),
+    // Tray balloon and (P4b) the webhook push hook in through the same
+    // callback, in this process — the renderer never sends alerts out. The push
+    // runs first so the tray guard below cannot skip it.
+    onAlertsChanged: (event: UsageAlertChangedEvent, settings: UsageAlertSettings): void => {
+      if (settings.enabled && settings.pushEnabled) {
+        const pending = offerAlerts?.(event.alerts, settings)
+        if (pending) void pending.catch(logPushFailure)
+      }
+      if (!settings.enabled || !settings.trayBalloon) return
+      if (event.newAlerts.length === 0) return
+      const language = getLanguage()
+      const translator = (key: string, params?: Record<string, string | number>): string =>
+        tFor(language, key, params)
+      for (const alert of event.newAlerts) {
+        if (alert.resolved === true) continue
+        // The balloon prints the title in its header, so the body is the detail
+        // line (the title again would say the same thing twice).
+        notifyUsageAlert(
+          alertTitle(alert, translator),
+          alertDetail(alert, translator, Date.now()) ?? alertTitle(alert, translator)
+        )
+      }
+    },
+    onError: (scope, error) => {
+      void appLog(
+        'main',
+        `usage alerts ${scope}: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  })
+  subscriptionRederive = () => usageService.rederiveAlerts()
+  const pushEngine = createPushEngine({
+    store: pushStore,
+    send: sendWebhook,
+    translate: (key, params) => tFor(getLanguage(), key, params),
+    getAlerts: () => usageService.getAlertState().alerts,
+    getAlertSettings: () => usageService.getAlertSettings(),
+    onError: (scope, error) => {
+      void appLog(
+        'main',
+        `usage push ${scope}: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  })
+  offerAlerts = pushEngine.offerAlerts
+  // P6: the tokscale scan lives here so the renderer never spawns a binary and
+  // never reads the user's home directory. A scan is only ever started by an
+  // explicit renderer request (first workspace open / the card's refresh).
+  const localUsageService = createLocalUsageService({
+    cachePath: `${userData}/usage-local-usage.json`,
+    log: (message) => {
+      void appLog('main', message)
+    }
+  })
+  /** Fire an immediate offer after a settings save that just armed push. */
+  const triggerOffer = (settings: UsageAlertSettings): void => {
+    if (!settings.enabled || !settings.pushEnabled) return
+    void pushEngine
+      .offerAlerts(usageService.getAlertState().alerts, settings)
+      .catch(logPushFailure)
+  }
 
   // Route PTY output into the session log (M5). logWrite decides whether a
   // session is actively logging; logStop finalizes on session close / kill.
@@ -255,6 +413,141 @@ export function registerIpc(): void {
     saveLayout(meta, json)
   )
   ipcMain.handle(Ipc.LAYOUTS_DELETE, (_event, id: string) => deleteLayout(id))
+
+  // ---- usage workspace (plans; adapters and keys stay in the main process) ----
+  ipcMain.handle(Ipc.USAGE_PROVIDERS, () => getProviderMeta(getLanguage()))
+  ipcMain.handle(Ipc.USAGE_LIST, () => usageService.listAccounts())
+  ipcMain.handle(Ipc.USAGE_SAVE, (_event, input: UsageAccountInput) => usageService.saveAccount(input))
+  ipcMain.handle(Ipc.USAGE_DELETE, (_event, id: string) => {
+    usageService.deleteAccount(id)
+  })
+  ipcMain.handle(Ipc.USAGE_TEST, (_event, providerId: string, apiKey: string, regionId?: string) =>
+    usageService.testAccount(providerId, apiKey, regionId)
+  )
+  ipcMain.handle(Ipc.USAGE_REFRESH, () => usageService.refreshAll())
+  ipcMain.handle(Ipc.USAGE_GET_STATE, () => usageService.getState())
+  ipcMain.handle(
+    Ipc.USAGE_GET_SNAPSHOTS,
+    (_event, accountKeys: string[], days: number | null) =>
+      usageService.getSnapshots(accountKeys, days)
+  )
+  ipcMain.handle(Ipc.USAGE_SET_SETTINGS, (_event, partial: Partial<UsageSettings>) =>
+    usageService.setSettings(partial)
+  )
+  ipcMain.handle(Ipc.USAGE_ALERTS_GET_STATE, () => usageService.getAlertState())
+  ipcMain.handle(Ipc.USAGE_ALERTS_READ, (_event, target: string | 'all') =>
+    usageService.markAlertRead(target)
+  )
+  ipcMain.handle(Ipc.USAGE_ALERTS_SETTINGS_GET, () => usageService.getAlertSettings())
+  ipcMain.handle(Ipc.USAGE_ALERTS_SETTINGS_SET, (_event, partial: Partial<UsageAlertSettings>) => {
+    const before = usageService.getAlertSettings()
+    const alerts = usageService.setSettings({ alerts: partial }).alerts
+    // Turning the push path on is the moment the user expects a first
+    // delivery; the cooldown table still prevents duplicates if they saved
+    // again a second later.
+    if (alerts.enabled && alerts.pushEnabled && (!before.enabled || !before.pushEnabled)) {
+      triggerOffer(alerts)
+    }
+    return alerts
+  })
+  ipcMain.handle(Ipc.USAGE_PUSH_SETTINGS_GET, () => pushStore.getSettings())
+  ipcMain.handle(Ipc.USAGE_PUSH_SETTINGS_SET, (_event, update: unknown) => {
+    const settings = pushStore.updateSettings(update)
+    // A freshly configured (or re-enabled) channel should get the pending set
+    // now instead of waiting for the next refresh or the hourly pass.
+    triggerOffer(usageService.getAlertSettings())
+    return settings
+  })
+  ipcMain.handle(Ipc.USAGE_PUSH_TEST, (_event, channel: unknown) => pushEngine.testChannel(channel))
+  ipcMain.handle(Ipc.USAGE_PUSH_LOGS_GET, () => pushStore.listLogs())
+  ipcMain.handle(Ipc.USAGE_PUSH_LOGS_CLEAR, () => {
+    pushStore.clearLogs()
+  })
+  ipcMain.handle(Ipc.USAGE_LOCAL_GET, () => localUsageService.getCached())
+  ipcMain.handle(Ipc.USAGE_LOCAL_SCAN, () => localUsageService.scan())
+
+  // ---- official subscription cards (P7a; credentials stay in the main process) ----
+  ipcMain.handle(Ipc.USAGE_SUBSCRIPTIONS_GET, () => subscriptionService.getState())
+  ipcMain.handle(Ipc.USAGE_SUBSCRIPTIONS_SET_SETTINGS, (_event, partial: unknown) => {
+    const settings = subscriptionService.updateSettings(partial)
+    // The card list decides which snapshots raise alerts, so a change to it
+    // re-derives immediately instead of waiting for the next provider refresh.
+    usageService.rederiveAlerts()
+    return settings
+  })
+  ipcMain.handle(Ipc.USAGE_SUBSCRIPTIONS_PROBE, (_event, cardKey: unknown, force: unknown) => {
+    const key = typeof cardKey === 'string' ? cardKey.trim() : ''
+    return subscriptionService.probeCard(key, force === true)
+  })
+  ipcMain.handle(
+    Ipc.USAGE_SUBSCRIPTIONS_SET_CREDENTIAL,
+    (_event, cardKey: unknown, rawText: unknown) => {
+      const key = typeof cardKey === 'string' ? cardKey.trim() : ''
+      return subscriptionService.saveCredential(key, rawText)
+    }
+  )
+  ipcMain.handle(Ipc.USAGE_SUBSCRIPTIONS_CLEAR_CREDENTIAL, (_event, cardKey: unknown) => {
+    const key = typeof cardKey === 'string' ? cardKey.trim() : ''
+    subscriptionService.clearCredential(key)
+  })
+
+  // ---- agent configuration (P5; the main process owns the file I/O) ----
+  ipcMain.handle(Ipc.AGENT_CONFIG_READ, (_event, agent: unknown) =>
+    readAgentConfig(toAgentId(agent))
+  )
+  ipcMain.handle(Ipc.AGENT_CONFIG_REVEAL, (_event, agent: unknown, providerId: unknown) => {
+    if (typeof providerId !== 'string' || providerId.trim() === '') {
+      return { ok: false, message: 'invalid-provider-id' }
+    }
+    return revealAgentKey(toAgentId(agent), providerId)
+  })
+  ipcMain.handle(
+    Ipc.AGENT_CONFIG_SAVE,
+    (_event, agent: unknown, revision: unknown, input: unknown) => {
+      const parsed = parseProviderInput(input)
+      if (!parsed) return { ok: false, reason: 'invalid', message: 'invalid provider payload' }
+      return saveAgentProvider(toAgentId(agent), typeof revision === 'string' ? revision : '', parsed)
+    }
+  )
+  ipcMain.handle(
+    Ipc.AGENT_CONFIG_REMOVE,
+    (_event, agent: unknown, revision: unknown, providerId: unknown) => {
+      if (typeof providerId !== 'string' || providerId.trim() === '') {
+        return { ok: false, reason: 'invalid', message: 'invalid-provider-id' }
+      }
+      return removeAgentProvider(
+        toAgentId(agent),
+        typeof revision === 'string' ? revision : '',
+        providerId
+      )
+    }
+  )
+  ipcMain.handle(
+    Ipc.AGENT_CONFIG_LIST_MODELS,
+    (_event, agent: unknown, providerId: unknown, override: unknown) => {
+      if (typeof providerId !== 'string') {
+        return { ok: false, message: 'invalid-provider-id' }
+      }
+      // The override is untrusted input: only real strings survive.
+      const raw = isRecord(override) ? override : {}
+      const pick = (key: string): string | undefined =>
+        typeof raw[key] === 'string' ? (raw[key] as string) : undefined
+      return listAgentProviderModels(toAgentId(agent), providerId, {
+        baseUrl: pick('baseUrl'),
+        apiKey: pick('apiKey'),
+        protocol: pick('protocol')
+      })
+    }
+  )
+  ipcMain.handle(
+    Ipc.AGENT_CONFIG_TEST_MODEL,
+    (_event, agent: unknown, providerId: unknown, modelId: unknown) => {
+      if (typeof providerId !== 'string' || typeof modelId !== 'string') {
+        return { ok: false, message: 'invalid-model-id' }
+      }
+      return testAgentModel(toAgentId(agent), providerId, modelId)
+    }
+  )
 
   // ---- command history / library + session logs (M5) ----
   ipcMain.handle(Ipc.COMMANDS_RECORD, (_event, cmd: string) => cmds.recordCommand(cmd))

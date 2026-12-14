@@ -30,6 +30,10 @@ ok(dark['--ot-warning'] === SEMANTIC.warning, '--ot-warning = anchor')
 ok(dark['--ot-info'] === SEMANTIC.info, '--ot-info = anchor')
 ok(dark['--ot-scrollbar'] === SEMANTIC.scrollbar, '--ot-scrollbar = anchor')
 ok(dark['--ot-shadow'] === SEMANTIC.shadow, '--ot-shadow = anchor')
+ok(dark['--ot-chart-1'] === SEMANTIC.chart1, '--ot-chart-1 = dark anchor')
+ok(dark['--ot-chart-8'] === SEMANTIC.chart8, '--ot-chart-8 = dark anchor')
+ok(dark['--ot-stack-cache'] === SEMANTIC.stackCache, '--ot-stack-cache = dark anchor')
+ok(dark['--ot-stack-output'] === SEMANTIC.stackOutput, '--ot-stack-output = dark anchor')
 ok(dark['color-scheme'] === 'dark', 'color-scheme dark')
 
 console.log('light branch meets ratios:')
@@ -48,6 +52,13 @@ for (const bg of ['#f6f8fa', '#fafafa', '#fdf6e3']) {
     ok(cr(v[key], bg) >= 4.5, `${bg} ${key} ${v[key]} >= 4.5 (${cr(v[key], bg).toFixed(2)})`)
   }
   for (const key of ['--ot-success', '--ot-danger', '--ot-warning', '--ot-info']) {
+    ok(cr(v[key], bg) >= 3, `${bg} ${key} ${v[key]} >= 3.0 (${cr(v[key], bg).toFixed(2)})`)
+  }
+  for (const key of [
+    '--ot-chart-1', '--ot-chart-2', '--ot-chart-3', '--ot-chart-4',
+    '--ot-chart-5', '--ot-chart-6', '--ot-chart-7', '--ot-chart-8',
+    '--ot-stack-cache', '--ot-stack-input', '--ot-stack-output'
+  ]) {
     ok(cr(v[key], bg) >= 3, `${bg} ${key} ${v[key]} >= 3.0 (${cr(v[key], bg).toFixed(2)})`)
   }
   ok(v['color-scheme'] === 'light', `${bg} color-scheme light`)

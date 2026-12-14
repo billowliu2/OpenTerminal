@@ -39,6 +39,17 @@
   --ot-scrollbar-active: rgba(150, 172, 200, 0.7);
   --ot-shadow: rgba(0, 0, 0, 0.45);
   --ot-focus-ring: rgba(59, 142, 234, 0.2);
+  --ot-chart-1: #818cf8;
+  --ot-chart-2: #2dd4bf;
+  --ot-chart-3: #fbbf24;
+  --ot-chart-4: #f472b6;
+  --ot-chart-5: #a78bfa;
+  --ot-chart-6: #38bdf8;
+  --ot-chart-7: #a3e635;
+  --ot-chart-8: #fb923c;
+  --ot-stack-cache: #3d4189;
+  --ot-stack-input: #767ae4;
+  --ot-stack-output: #b0b3ff;
   color-scheme: dark;
 }
 

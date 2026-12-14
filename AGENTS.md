@@ -6,7 +6,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 
 - 开发：`npm run dev`（主进程改动不热重建，需重启）。dev 实例用独立 `%APPDATA%\OpenTerminal-dev` + 独立单实例锁，可与正式版并存，测试数据不进真实配置
 - 类型检查：`npm run typecheck`；渲染层单独：`npx tsc --noEmit -p tsconfig.web.json`
-- 测试：`npm test`（pretest 先 typecheck → `tests/build-bundles.cjs` 重建 → **45** 个离线测试，测试链共 **46** 步，第 1 步 bundle 重建不计入测试数；清单见 `package.json` 的 `test` 脚本）。渲染层纯函数测试用 Node 22.18+ 原生类型剥离直连 `.ts` 源文件，Node 20/22.17 以下报 `ERR_UNKNOWN_FILE_EXTENSION`；真实服务器测试需 `JD_*` 凭据，不在列
+- 测试：`npm test`（pretest 先 typecheck → `tests/build-bundles.cjs` 重建 → **63** 个离线测试，测试链共 **64** 步，第 1 步 bundle 重建不计入测试数；清单见 `package.json` 的 `test` 脚本）。渲染层纯函数测试用 Node 22.18+ 原生类型剥离直连 `.ts` 源文件，Node 20/22.17 以下报 `ERR_UNKNOWN_FILE_EXTENSION`；真实服务器测试需 `JD_*` 凭据，不在列
 - 依赖分类：**只有 `src/main/`/`src/preload/` 实际 import 的包才能进 `dependencies`**；纯渲染层依赖一律 devDependencies（Vite 全量打包进 out/renderer，`externalizeDepsPlugin` 不作用渲染层）
 - 打包：`npm run dist`（predist = verify-deps → npm test → build；build 后跑 `tests/worker-artifact.mjs` 防 `?nodeWorker` 产物静默丢失；末尾 `npm install --package-lock-only` 对齐 lockfile 根版本，**发布提交必须带 package-lock.json**）。CI（`.github/workflows/ci.yml`，windows-latest + Node 22）只验证不打包不发布
 - 国内镜像：`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ npm run dist`
@@ -138,6 +138,52 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - 主机密钥队列只渲染队头；TTL `DEFAULT_TIMEOUTS.prompt`（120s）超时后主进程不再广播，渲染层同 TTL 定时清扫（`HOST_KEY_PROMPT_TTL_MS`，两处必须同步改）；`respondHostKey` 等 IPC 调用**不得写进 setState updater**（React 可能重放）
 - **tab 关闭二次确认**（`settings.terminal.confirmTabClose`/`confirmSshTabClose`，默认关）：dockview 8.2.0 没有可否决的关闭前钩子，杀会话在 `onDidRemovePanel` 之后无法回滚——所有用户关闭入口（× 按钮、右键菜单、Delete/Backspace）必须在 `api.close()` 之前过 `TerminalTab.requestClose`（键盘路径靠 `.dv-tab` 外壳上的原生捕获监听）；程序性路径（会话已死自动关、模板应用）不走
 
+## 套餐工作区数据面（P1a）/ 账号管理页（P1b）/ 套餐计划页（P2）
+
+- 契约 `src/shared/usage.ts`：`UsageAccount` 只有 `hasKey`，任何公开形状都不得带 apiKey/密文；sanitize 纯函数是 IPC 与缓存文件的唯一入口
+- 账号密文在 `src/main/usage/accountsStore.ts`（safeStorage、`plain:` 迁移、损坏文件 `.bak`），密钥只经 `getSecret` 进主进程刷新链路
+- 19 家适配器在 `src/main/usage/providers/`（按 registry 顺序）；文案 key 为 `usage.providers.<id>.tagline`，zh-TW/ja 必须真译，缺译会显示成 key
+- provider 请求只在主进程 `refresh.ts` 发（渲染层 CSP 无 connect-src）：15s 超时、`Promise.allSettled` 并发、结果键 `accountKey(providerId,index)`；定时器必须 `.unref()`
+- `refreshAll` 才落 `usage-cache.json` 并广播 `usage:changed`；`refreshAccount`/`testAccount` 不落盘、不缓存、不广播
+- 账号页（P1b）：`usage/usageStore.ts` 是唯一 IPC/广播入口（模块级单订阅、hydrate 幂等），`AccountsView.tsx` + `AccountDrawer.tsx` 只读 store；分组/结果摘要/相对时间在零 import 的 `accountsViewModel.ts`（`tests/usage-accounts-view.mjs` 守门）。apiKey 只存在于抽屉 state 与 IPC 载荷，不写 store、不回显、不打印
+- 套餐页（P2）：零 import 的 `plansViewModel.ts`（`tests/usage-plans.mjs` 守门）从 providers/accounts/results 生成卡片。只纳入 **enabled && hasKey** 账号，但序号按同 provider 的**全部账号**编号（与 `groupAccounts`/`accountKey` 一致）——禁用或无密钥账号不会让其它卡换 key。percent/balance/expiry 提取对齐源 `buildPlanCards`：`unit === UNLIMITED_KEY` 才是无限窗口；`attention` 的默认值仍是 pct≥**90**，P4 起 `PlansView` 传 `settings.alerts.thresholds.highUsagePct`，套餐卡与告警共用同一阈值；缺失 result → `unconfigured`，loading/error/idle 不伪造窗口/余额/到期
+- `UsageSettings.planOrder: string[]` 持久化在 `usage-settings.json`（**不进**全局 AppSettings）；`sanitizePlanOrder` 过滤非字符串/空白、去重、单 key ≤128、上限 500，`setSettings` 的部分更新不会重置其它字段。排序三函数 `applyPlanOrder`（已存优先、未知 key 稳定排末尾）/`mergeVisibleOrder`（筛选后只回填可见槽位，隐藏项不动；未知/重复 visible key 忽略，短列表不丢槽）/`moveKey`（越界/同位/非整数返回副本）
+- 套餐 UI：`PlansView.tsx` + `PlanCard.tsx`。provider/account 筛选；HTML5 原生拖拽 + 每卡前/后移按钮（键盘可达），排序保存失败走 `message.error` 且不假装成功；倒计时统一 30s tick，靠 IntersectionObserver（工作区用 display:none 隐藏时）与 `visibilitychange` 暂停，不按卡建定时器
+
+## 告警中心（P4）
+
+- 纯算法在 `src/shared/usage/alerts.ts` + `alertText.ts`（**零运行时 import**，`now` 显式注入，translator 注入）；`tests/usage-alerts.mjs` 直连。三规则照搬源：窗口即将重置（info，`0 < resetInMin <= resetSoonMin` 且 pct<100）、高用量（pct ≥ 阈值，≥100 升 danger）、低余额（`remaining <=` 币种下限）；`resetsAt <= now` 的 stale 窗口不派生前两类
+- 合并语义：存活行保留 `firstSeenAt`/`read` 并把 `lastSeenAt` 打成本轮；条件消失的行标 `resolved`、按 `lastSeenAt` 保留 **48h**；`loading`/`error` 账号的行原样保留（瞬断不是「已恢复」的证据）；resolved 不计未读、不弹窗、不推送、不托盘
+- **告警 id 用公开 `accountKey`**（`accountKey:kind:metricId`，恢复行再加 `:resetsAt`），与快照的稳定 id 不同。账号增删/换 provider 必须先 `computeAccountKeyRenames(before, after)` 再 `remapAlertItems`/`remapResults`/`remapPlanOrder`：**先丢弃被删 key 的行，再迁移 survivor**，否则新占用该序号的账号会继承别人的已读与首见时间。快照不改（已用稳定 id）
+- 生存在主进程：`src/main/usage/alertEngine.ts` 独占 `<userData>/usage-alerts.json`，只有 `refreshAll` 完成后派生；master off 不派生、清恢复 timer，但保留历史与已读并照常广播（渲染层仍要能读到历史）。`getAlertState` 永不返回 `newAlerts`，重启/水合不重放弹窗
+- `UsageSettings.alerts`（enabled/desktopPopup/trayBalloon/pushEnabled/thresholds）随 `usage-settings.json` 持久化；**部分更新走 `mergeUsageSettings` 三级深合并**（`alerts` → `thresholds` → `lowBalance`），切通道开关不得重置阈值与币种下限。阈值 clamp 5–720 / 50–100 / 0–1e6，币种只认 CNY/USD/HKD/TWD（key 归一大小写）
+- 恢复 timer：一条 high-usage 的 `resetsAt` 一个一次性 `setTimeout`，`reset+1s` 才播；延迟超 `2^31-1` 半程唤醒重挂；**必须 `unref()`**；同 reset 点已有 restored id 不重复；master off / dispose 全清；回调异常被吞
+- `onAlertsChanged(event, settings)` 是托盘与 P4b 推送的唯一接点（收到完整 alerts，不是只有新告警）。托盘走 `tray.notifyUsageAlert`（复用 `notifyUpdate` 的 win32 + 无可见窗口守卫），只在 `enabled && trayBalloon && newAlerts.length>0` 时播报
+- 渲染层 `usageStore` 双模块级订阅（`onUsageChanged` / `onUsageAlertsChanged`）；`UsageWorkspace` 是通知宿主（antd notification，水合/历史不弹、master off 不弹、每事件只消费一次），导航右侧是未读铃铛与总开关。`AlertsView.tsx` 负责列表/筛选/已读/阈值与三通道开关 + P4b 渠道配置区；视图纯函数在零 import 的 `alertsViewModel.ts`
+- **通知宿主的排序约束**：drain 在 alert 事件的 microtask 里读 `settings.alerts.enabled`，所以 `refresh.ts` 的 `setSettings` 必须**先 `emit()`（唯一一次 USAGE_CHANGED）再 `alertEngine.applySettings`**（后者会同步 derive 并广播 alerts）；反序时「重开 master」的告警会被旧 `enabled=false` 吞掉。`tests/usage-alert-engine.mjs` 第 7 节锁真实通道顺序与「只播一次」
+- 阈值编辑只能 blur/Enter 提交、Escape 放弃、空值不写（按 keystroke 写会让 clamp 改写输入，`100` 永远打不进去）；**Enter 只用 InputNumber ref 触发 `blur()`，提交只走 `onBlur`**（Enter 也会触发 blur，两处都 commit 会提交两次；antd 6 把 `onKeyDown` 挂在根 div 上，`event.currentTarget` 不是 input，不能直接 `.blur()`）
+
+## 告警推送（P4b）
+
+- 契约 `src/shared/usage/push.ts`（**零 import**）：9 渠道 id + `PUSH_CHANNEL_META`；公开形状 `PushChannelPublic` 只有 `enabled/configured/host/target/has`，**绝不带 URL/secret/token/key/topic**；写草稿空串保留旧值、`clearSecrets` 显式清除；日志 ≤30、冷却 4h、退避 30min。四语言键集由 `tests/usage-webhook-channels.mjs` 比对（含 catalogue 的 name/hint/field/placeholder key）
+- `webhookChannels.ts` 是唯一 payload/签名/成功判定表：飞书 `HmacSHA256(key=ts+"\n"+secret,"")`、钉钉毫秒时间戳 + URL 编码 HMAC、Slack 强制 `https://hooks.slack.com/` 且纯文本 `ok`、ntfy 必须有 JSON receipt、weixin 无 ack 报 `weixin-noack`。`webhookSend.ts` POST 15s 超时、`redirect:'error'`、传输错误最多重试 1 次、平台确定性错误不重试、iLink prepare-failed 先 `recover` 再重试；**错误文案必须过 `redactPushError`**（凭据值 + URL + 单行 300 字符）才能返回或落日志
+- `pushStore.ts` 独占 `<userData>/usage-push.json`：`cred_enc` 用 safeStorage 密文、非打包版无 keychain `plain:` 兜底、打包版无 keychain **拒绝保存**、打包版 keychain 可用时把遗留 `plain:` 重加密、坏文件留 `.bak`；冷却表 500 / 退避表 20 / 日志 30。公开形状只能经 `publicPushChannel` 生成，`listLogs` 不含凭据
+- `weixinIlink.ts` 只保留 auth headers + `ilinkGetUpdates`（cursor 语义，不迁 QR 登录、无 `qrcode` 依赖）；`weixinSession.ts` 工厂移植 warm/recover/后台长轮询与 `<userData>/weixin-ilink-cursor.json`（token 只存不可逆哈希键），**所有内部 sleep/timer 都 `unref()`**
+- 引擎 `push.ts`：仅 `alerts.enabled && alerts.pushEnabled` 时工作，过滤 `read`/`resolved`；每渠道 `${channel}:${alertId}` 冷却 4h、失败退避 30min、成功清退避；**批次 Promise 链串行**（防两次 offer 都读到空冷却表而双发）；渠道独立失败；手动 `testChannel` 绕过两表且不写冷却；每小时 `.unref()` 定时器用 `getAlerts/getAlertSettings` 复推当前未读集（`refreshMinutes=0` 也能在冷却后恢复）
+- IPC：`USAGE_PUSH_SETTINGS_GET/SET`、`USAGE_PUSH_TEST`、`USAGE_PUSH_LOGS_GET/CLEAR`。`main/ipc.ts` 的 `onAlertsChanged` **先触发推送再走托盘气泡**；`USAGE_ALERTS_SETTINGS_SET` 由关到开、或 `USAGE_PUSH_SETTINGS_SET` 保存渠道后，若 `enabled && pushEnabled` 立即用 `getAlertState().alerts` offer 一次
+- 渲染层 `PushChannelsSection.tsx`：9 渠道独立草稿表单、显式保存、测试、清除凭据；已配置字段占位「已保存，留空保留」；微信只填现有 botToken/userId（无扫码）。样式全走 `var(--ot-*, 兜底)`。测试：`tests/usage-webhook-channels.mjs`（9 渠道 payload/签名/成功失败/截断/ack + 四语言键集）、`tests/usage-push.mjs`（真实临时文件 + 本地 HTTP 夹具：密文/plain:/拒写/迁移/公开形状无秘密、冷却/退避/串行/重启/手动旁路/小时 timer、wecom+telegram+ntfy 成功失败、错误脱敏、iLink 恢复），把测试数带到 57 / 步骤 58（P5 的 `tests/usage-agent-paths.mjs` / `tests/usage-agent-config.mjs` 把测试数带到 59 / 步骤 60）
+
+## 趋势分析（P3）
+
+- 快照契约 `src/shared/usage/snapshots.ts` 与趋势算法 `src/shared/usage/trends.ts` 都是**零运行时 import** 的纯模块（测试用 Node 原生类型剥离直连）。snapshots 负责：5min 节流、90 天保留、每账号 1000 条上限、文件输入清洗、本地日历日序列、跨空白/重置的消耗语义、多币种余额与 pct 平均；trends 全量移植 `RANGE_DAYS`/`sliceRange`/`densifySeries`/`selectTrendSource`/`filterByModels`/`bucketize`/`computeTotals`/`buildCumulative`/`buildModelRows`/`groupModelDaily`/`modelSlots`/`modelColor`，不得改成简化版
+- **稳定身份**：`<userData>/usage-snapshots.json` 以不可变 `UsageAccount.id` 为 key（**不是** providerId-index）。`createUsageService.getSnapshots(publicKeys, days)` 把渲染层当前的 `accountKey(providerId,index)` 映射回 id 再返回；未知/已删除 key 忽略，days clamp 1–90（null = 90），key 去重。删除账号时同时删除其历史；**不要再引入 provider-index 历史 remap**（源项目的 rename 方案只是 key 不稳定时的补丁）
+- 只有 `refreshAll` 完成且账号结果 `status='ok' && Array.isArray(metrics)` 才记录快照（时间 `result.fetchedAt ?? now()`）；错误 / unconfigured / `refreshAccount` / `testAccount` / 启动读 cache 都不记录。快照写失败只影响快照文件，绝不影响 cache、广播与刷新结果
+- 快照不进入 `UsageState` / `USAGE_CHANGED`；渲染层按需经 `usage:getSnapshots` 拉取。`UsageSettings.displayMode: 'all'|'no-cache'`（默认 all）随 `usage-settings.json` 持久化，非法值回退 all，部分更新不得重置 refreshMinutes/displayCurrency/planOrder
+- 消耗语义对齐源：与上一次有 `used` 的观察比较，下降/重置贡献 0（单账号时该日为 null），首次观察没有基线，跨空白天与更早观察比较；多账号求和，无观察为 null。余额**按币种分行、绝不跨币种相加**，同币种只对当天有数据的账号求和（available-data 合计）；pct 对当天有值账号取平均；缺失点断线，不补 0
+- 页面顺序固定 `scan → archive → snapshots`；`hasModelDetail` 只为 scan 为真，模型筛选/按模型视图只在有模型行时出现。快照模式显示账号筛选，scan 模式不显示（避免误读成本地 Agent 过滤）。快照累计必须标「首次启用以来 / 最多 90 天」，不能冒充 all-time；calls/cache hit/speed/credits 无数据时显示不可用或隐藏，不能把 0 当测量值
+- 图表是纯 SVG + CSS（不引入 motion/图表库）：`usage/charts/` 的 StackedBarLineChart / MultiSeriesChart / ModelCompareChart / ChartLegend / ChartTooltip，`chartMath.ts` + `useChartKeyboard.ts`。`MultiSeriesChart` 的 `values` 是 `(number|null)[]`，null 必须断线；键盘 Left/Right/Home/End/Escape 读数，aria-live 只在键盘操作时播报；tooltip 边缘吸附不溢出卡片；定时器/rAF/observer/listener 必须清理，跨午夜 today 低频且仅在可见时运行
+- 模型调色板只能返回 `var(--ot-chart-N, 深色锚点)`；主题变量 `--ot-chart-1…8` 与 `--ot-stack-cache/input/output` 在 `theme/semantic.ts` 的 OtVarName/SEMANTIC/两个分支三处同步，`global.css` :root 补深色兜底，浅色用 `ensureContrast(...,3)` 派生。`tests/usage-snapshots.mjs` / `tests/usage-trends.mjs` 守门。P4 的 `tests/usage-alerts.mjs` / `tests/usage-alert-engine.mjs` 把测试数带到 55 / 步骤 56；P4b 的 `tests/usage-webhook-channels.mjs` / `tests/usage-push.mjs` 带到 57 / 58
+
 ## 关键词高亮
 
 - 预设 `DEFAULT_HIGHLIGHT_RULES`（22 条）在 `shared/settings.ts`，引擎 `highlightEngine.ts`；规则按 priority 升序，**先匹配先得 span**，重叠跳过
@@ -170,3 +216,58 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - 性能护栏：`LINK_TEXT_MAX` 4KB 以上逻辑行整行跳过；每规则每行上限 200；能匹配空串的 pattern 强制 `lastIndex` 前进
 - 设置字段 `AppSettings.linkRules?: LinkRule[]`（默认 `[]`）；接线三处照 highlightProfiles：settingsStore `deepMerge` + sanitize 调用 + `defaultSettings()`，渲染层 `setLinkRules` + persist 白名单
 - UI 在 `HighlightTab.tsx` 底部 `ClickableLinkRules`；导入导出与 profile 联动**尚未做**，属后续可加
+
+## 智能体配置台（P5）
+
+- 契约 `src/shared/usage/agentConfig.ts`（**零 import**，`tests/usage-agent-paths.mjs` 直连）：`AgentId`/六张枚举表/`orderEfforts`（off→on→强度档位，未知档位保持相对顺序排最后）/`maskKey`/`parseProviderInput`（`apiKey: ''` = 清除、`undefined` = 保留，绝不由掩码合成）/`filterProviders`/`parseAgentConfigPayload`（带 `candidates`）
+- 路径探测 `src/main/usage/agentConfigPaths.ts`：`KIMI_CODE_HOME` / `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR` / `OPENCODE_CONFIG_DIR` 优先，默认目录兜底；mcode 同时探 `~/.minimax`、`~/.minimax-code`、`~/.mavis`（文件存在者胜）；opencode 只在 `opencode.json` 缺失时才探 `.jsonc`；可选 `{ env, homeDir, platform, pathEnv }` 供纯测试注入，生产不传
+- 读写 `agentConfigIo.ts`：sha256 CAS + 写前 `.bak-agentconfig-<YYYYMMDD-HHMMSS>`（字节一致）+ 同路径串行队列 + 临时文件原子 rename；漂移一律拒绝（报 `conflict`），不采用「最后写入者胜」
+- 三家写入器：`kimiConfig.ts`（`smol-toml`，整份文档读写、未知字段天然保留、重命名同步 `default_model`）、`mcodeConfig.ts`（`yaml` 必须 `{ singleQuote: true }`；`provider.*` 只读、`custom_provider.*` 可编辑、`deriveProviderKey` 避让保留键与撞名、指针写成 `custom_provider:<key>/<id>`）、`opencodeConfig.ts`（JSONC 注释扫描器尊重字符串；v1 `provider/options/npm` 与 v2 `providers/settings/package` 按文件已有形状写；limit 半填时补 `output=16384` 或整个删除；`variants` 映射/数组双形态保留既有 body）。`smol-toml` / `yaml` 必须是主进程真实 import，`verify-deps` 依赖分类会查
+- 探测：`agentModelList.ts`（GET，12s，Bearer/`x-api-key` 双风格、`/models` 与 `/v1/models` 候选、404 只换路径不换风格）与 `agentModelTest.ts`（POST 最小请求，20s，chat/completions、responses、messages；失败优先回报第一个非 404 状态，避免错密钥被后面的 404 掩盖）。两者都接受 `fetchImpl` 注入，生产默认 `net.fetch`，错误必须过 `sanitizeScanError`
+- 服务 `agentConfigService.ts`：六个操作共用「定位→快照→解析→变换→序列化→CAS 写」；`AgentConfigServiceOptions { location?, fetchImpl? }` 是测试缝，生产不传；输入校验拒绝配置键非法字符、非 http(s) URL、非正整数字段，opencode 额外拒绝斜杠/空白 id
+- IPC：`AGENT_CONFIG_READ/REVEAL/SAVE/REMOVE/LIST_MODELS/TEST_MODEL`；`main/ipc.ts` 全部过 `toAgentId` / `parseProviderInput` / 字符串校验，listModels 的 override 只保留真实字符串字段。渲染层不盲信载荷，读回一律过 `parseAgentConfigPayload`
+- UI：`usage/AgentsView.tsx`（三 agent 切换、刷新、路径与 globals 摘要、搜索统计、未安装态列候选目录、解析错误态、CLI 缺失提示、备份提示、`data-slot="local-usage"` P6 插槽）、`AgentProviderCard.tsx`（折叠、标签、掩码 Key + 单 provider 揭示、逐模型测试）、`AgentProviderDrawer.tsx`（新建/编辑、Key 留空保留/显式清除、mcode 启用开关、拉取模型勾选、未保存关闭确认）、`AgentModelEditor.tsx`（id/wire model/显示名/限额/模态/能力/档位/default+off）。样式全在 `usage.css` 的 `.usage-agents-*`，颜色只走 `var(--ot-*, 兜底)`
+- 词典 `usage.agents.*` 四语言键集必须完全一致（`tests/usage-agent-config.mjs` 守门，含「无空串」检查）
+
+## 本机 Agent 用量（P6：tokscale + 33 家客户端）
+
+- 契约 `src/shared/usage/localUsage.ts`（**零 import**，`tests/usage-local-usage.mjs` 直连）：33 家 `AGENT_CLIENTS`（按注册表顺序 = 展示顺序）+ `TOKSCALE_CLIENTS`（交给 CLI 的 24 家）、`AGENT_LABELS`、`displayProviderName`、`mergeGraphPayloads`（按日归并 + 重算 summary/years）、`hasClientEntries`、`parseTokscaleGraph`（今日/本月/累计、每客户端行 + 模型交叉、`dailySeries`、`modelDaily` 矩阵、credits 独立列）、`toLocalTrendData`（直接喂 `TrendsView` 的 `localTrend`）。**今日/本月/累计锚定真实本地日期**，不是「最后一行」
+- 主进程 `src/main/usage/localUsage.ts`：静态 `import tokscalePkg from 'tokscale/package.json'` 是 `verify-deps.cjs` 依赖分类门禁的锚点（**别删**，否则 tokscale 被判为未引用的 dependencies）；`resolveTokscaleBin()` 按平台/架构解析 `@tokscale/cli-<platform>-<arch>`（win32 arm64 试 `-msvc` 再试通用名），把 `app.asar` 换成 `app.asar.unpacked`；缺失返回 null → UI 显示「扫描组件缺失」，**绝不伪造 0**。`spawnTokscaleRunner` 240s 超时且 timer `.unref()`；非 0 退出码但 stdout 是完整 JSON 时容错接受
+- 扫描参数 `graph --client <24家> --since 2020-01-01 --no-spinner --offline`：`--offline` 是本项目加的（只读本地数据 + 已有定价缓存，本地面板不该因为扫描联网）
+- 弹性：全量失败 → 逐客户端降级（每客户端失败后重试一次，`retryDelayMs` 可注入）→ `mergeGraphPayloads` 合并健康部分，`skippedClients`/`skippedDetails`（原因过 `sanitizeScanError`，路径与 `sk-` 密钥被掩）→ 全部失败但本地补齐有数据时仍返回那部分
+- **成功路径也必须合并本地补齐**（`withLocalAgents`）：CodeBuddy CN IDE / Cindy 的存储 tokscale 永远不碰，只在降级路径合并会让它们在全量扫描成功时彻底消失（P6 实现中真踩过，测试锁住）
+- 重复计数守卫：默认 `!hasClientEntries(base, client)` 才合并；只有来源互不重叠的才 `mergeAlways`（`codebuddy` CLI vs CN IDE、`cindy` 的 `pi-agent-home`）。`dsh`/`mcode`/`antigravity`/`qoder`/`qoder-global` 走默认规则
+- 本地补齐读取器在 `src/main/usage/local/`：`payload.ts`（共用 graph 折行）、`mcode.ts`、`qoder.ts`（credits 独立列、transcript 流式重复行只留最终报告）、`codebuddy.ts`（CN IDE，`mergeAlways`）、`dsh.ts`（zstd 多帧逐帧解 + 插件存储按事件合并）、`cindy.ts`（两个构建、entry-id 跨构建去重、按 size/mtime 缓存解析结果）、`antigravity.ts`（protobuf 手工解析、`#3 == #9 + #10` 校验、按会话库 mtime 归档）。全部纯 Node fs/zlib，无原生依赖
+- **Trae CN 未移植**：它要扫运行中 IDE 的内存找 SQLCipher 密钥并编译 C# 助手，属大块不可离线验证的原生逻辑；`trae` 只保留 tokscale 的国际化 cloud sync 那一半
+- 缓存 `<userData>/usage-local-usage.json`（`readJson`/`writeJson`）：首屏先画上次结果；扫描失败但有缓存时返回缓存 + `error`（UI 标「数据可能过期」），无缓存才返回纯错误
+- 服务工厂 `createLocalUsageService(deps)`：`runner`/`resolveBinary`/`cachePath`/`localCollectors`/`retryDelayMs`/`homeDir`/`appDataDir`/`now` 全是测试缝，生产不传；`scan()` 共享 inflight promise，`getCached()` 只读缓存
+- IPC：`USAGE_LOCAL_GET`/`USAGE_LOCAL_SCAN`；渲染层 `usageStore` 的 `localUsage/localScanning/localError/localHydrated/localBinaryAvailable` + `hydrateLocalUsage`（只读缓存、在途扫描优先）/`scanLocalUsage`（模块级 inflight）
+- UI：`usage/LocalUsageCard.tsx` 挂在 `AgentsView` 的 `data-slot="local-usage"`（首屏读缓存，无数据且组件可用才自动扫一次）；`UsageWorkspace` 用 `useMemo` 从同一份 `localUsage` 派生 `localTrend` 传给 `TrendsView`（无数据时用 `EMPTY_LOCAL_TREND` 稳定身份），趋势页的模型筛选/按模型视图/credits 系列因此自动启用
+- 打包：`electron-builder.yml` 的 `asarUnpack` 必须含 `"**/node_modules/@tokscale/**"`（spawn 不能执行 asar 内的二进制）
+- 词典 `usage.local.*` 四语言键集完全一致（`tests/usage-local-usage.mjs` 守门）
+
+## 官方订阅额度卡（P7a：共享层 + 主进程）
+
+- 契约 `src/shared/usage/subscriptionCards.ts`（**零 import**，`tests/usage-subscription-cards.mjs` 直连）：25 张 `SUBSCRIPTION_CARDS`（`group: plan|console|local`），后 4 张 `experimental`（`opendesign`/`alibaba`/`qwen`/`alitoken`，靠手动粘贴凭据）；`DEFAULT_ENABLED_SUBSCRIPTIONS` = 21 张非实验卡 —— **升级默认集只在这里定义一次**。`ANTIGRAVITY_FLAVOURS` 的 key 就是卡 key 与快照槽位，三味同名表同时被注册表、摘要器、探针读
+- **设置里的 `enabled` 三态**：`undefined`（首跑/旧文件）= 回填默认集；`[]` = 用户关掉了全部卡（**不许回填**）；数组 = 用户集合。落盘文件用 `enabled: null` 表示「从未记录过」，`updateSettings` 只在补丁**是数组**时替换列表（畸形 IPC 载荷不能读成「清空」）
+- 顺序：`applySubscriptionOrder`（已存优先、未知/重复丢弃、其余按注册表序补齐）/`mergeSubscriptionOrder`（只改写可见卡原本占的槽位，隐藏卡位置不动；短列表不丢槽；新出现的可见卡落在最后一个可见槽之后）
+- 摘要器 `src/shared/usage/subscriptionSummarizers.ts`（**零 import**）：14 族 `summarize*Quota` + 统一 `summarizeSubscriptionCard(cardKey, outcome)`。**窗口只带结构化 `labelKey`（+`labelValue`/`labelText`），绝不捆绑语言** —— 一个解析器同时喂卡片与告警。`labelText` 只用于厂商自带名（Claude 的 scoped limit、Cursor 的 plan 名）。Antigravity 的 `remainingFraction` 是**剩余**，摘要器打 `remaining: true`，只有告警侧反转成已用；缺字段 = 已耗尽（0%），不是「没数据」
+- 告警归一化 `src/shared/usage/subscriptionAlerts.ts`：`SNAPSHOT_MAX_AGE_MS`=24h（超过不算读数）、Antigravity 三卡合并成**一条** `AlertSource`（取最新且 `enabled` 的槽位 —— 禁用的卡不许说话，它的槽位可能是另一个账号）、未启用卡不产告警、**Qoder 跳过**（只有 credits 没有重置点，告警永远无法恢复）。标签走固定英文表，行内 `windowLabel` 是派生时快照的显示文本（与 provider 告警同一契约）
+- 持久化 `src/main/usage/subscriptions/store.ts`：`usage-subscriptions.json`（`safeStorage` 密文 / 非打包 `plain:` 兜底 / 打包无 keychain **拒写** / 打包+keychain 迁移遗留 `plain:` / 损坏留 `.bak` / 公开形状只有 `credentials: {card: true}`，**任何公开形状都不得带凭据值**）；`usage-quota-cache.json`（只落成功、**失败绝不覆盖最后一次好读数**、30 天过期、上限 32、300ms 合并写且 timer `.unref()`、旧版 `antigravity` 槽位迁移到 `antigravity-ide`、键必须是 `^[a-z0-9-]{1,40}$`）
+- 探针 `src/main/usage/subscriptions/probes/`：一切环境都是注入的 `ProbeDeps`（`fetchImpl`/`homeDir`/`env`/`platform`/`appDataDir`/`localAppDataDir`/`execFileImpl`/`now`），**生产不传靠 `ipc.ts` 注入，测试必须全注入**，任何探针都不得直读真实用户目录。响应一律在探针里**收窄**到摘要器读的字段再返回（`body` 会原样落盘），所以账号标识/凭据 handle 不进磁盘
+- 服务 `src/main/usage/subscriptions/service.ts`：`QUOTA_CONCURRENCY=2` 信号量（多卡同时探针会开出多个子进程/锁库）、成功缓存 2min / 失败 45s、`force` 递增 generation —— **旧代次的迟到结果既不写缓存也不落快照**；每卡 `try/catch` + 15s `withTimeout`（timer `unref()`），抛错是 `probe-failed`、超时才是 `timeout`；只有成功落快照并触发 `onSnapshotUpdated`
+- 告警联动：`refresh.ts` 的 `UsageServiceDeps.getExtraAlertSources(now)` 每轮现读并填 `AlertEngineInput.extraSources`（抛错吞掉退回空数组）；`UsageService.rederiveAlerts()` 在 `settings.alerts.enabled=false` 时直接返回（历史保持原样）。`main/ipc.ts` **必须先建订阅服务**（告警源依赖它的快照），`onSnapshotUpdated` 通过可空 `subscriptionRederive` 在 `usageService` 建好后回填，避免 TDZ
+- IPC：`USAGE_SUBSCRIPTIONS_GET` / `SET_SETTINGS` / `PROBE(cardKey, force?)` / `SET_CREDENTIAL(cardKey, rawText)` / `CLEAR_CREDENTIAL`；`SET_SETTINGS` 与成功的 `PROBE` 都触发 `rederiveAlerts()`。浏览器 stub（`renderer/src/main.tsx`）的探针返回 `unsupported-platform`、保存凭据返回 `no-keystore`，**不伪造读数**
+- 安全：控制台卡的粘贴请求只在 `aliyun.com`/`alibabacloud.com`/`qwencloud.com` 且 **https** 上回放，头部只保留 `KEPT_HEADERS` 白名单，`redirect: 'error'` + 20s 超时；**存储的请求每次使用都重新校验**（文件在磁盘上可能被手改）。OpenDesign 拒绝 `sk-amr` 推理 key（读不到额度）
+- 本节点的刻意裁剪：不迁移第三方登录 `BrowserWindow`、OpenDesign 设备码登录、Qoder 的 PowerShell DPAPI 解包（`probeQoder` 恒 `unsupported-platform`，但 `probeQoderWithToken` 已导出，接线是一条语句）、Antigravity 的 OAuth client 从 bundle 挖密钥（token 过期 → `reauth`）。Antigravity App/CLI 槽位回退读 IDE 的 `state.vscdb`
+- 测试：`tests/usage-subscription-cards.mjs`（共享层直连）、`tests/usage-subscription-probes.mjs`（esbuild bundle 驱动真实主进程，bundle 入口是 `tests/usage-subscriptions-entry.mjs` —— 给测试用的再导出层，生产模块的导出面不为测试变宽）。测试 60→62、步骤 61→63
+
+## 官方订阅额度卡渲染层（P7b）
+
+- 纯视图模型 `src/renderer/src/usage/subscriptionsViewModel.ts`（只 import 零依赖的 `subscriptionCards.ts`，`tests/usage-subscriptions-view.mjs` 直连）：`visibleSubscriptionCards`（启用集 ∩ `applySubscriptionOrder`）、`reorderSubscriptionCard`/`moveSubscriptionCard`（**返回全表**：只有可见槽位被改写，隐藏卡原地不动）、`subscriptionWindowLabel`/`subscriptionBalanceLabel`/`subscriptionReasonLabel`（`labelText` 优先 → 已知 key → `other`；`hoursLabel`/`daysLabel` 带 `{n}`；`http-<status>` 折叠成 `reason.http` + `{status}`；**未知 reason 降级成 `reason.unknown` + `{reason}`**，绝不静默吞掉；`subscriptionDetailLabel` 只翻**已知 slug** 的诊断，自由文本原样显示）、`subscriptionCardStatus`（`probing` 优先 → 无读数/不可用 `unavailable` → 耗尽 `danger`（已用 ≥100 或剩余 ≤0 或 `reached`）→ `warning`（已用 ≥80 或剩余 ≤20）→ `ok`；`>24h` 标 `stale`）
+- **labelKey 是三处对齐的**：`SUBSCRIPTION_WINDOW_LABEL_KEYS` / `SUBSCRIPTION_BALANCE_LABEL_KEYS` / `SUBSCRIPTION_REASON_KEYS` 三个字面量表 ↔ 四语言 `usage.subscriptions.*` ↔ **直接从 `subscriptionSummarizers.ts` 源码正则抽出的 `labelKey: '…'`**。测试三方比对，新增厂商窗口若没加翻译会在 `node tests/usage-subscriptions-view.mjs` 变红，而不是在界面渲染裸 key
+- 状态 `src/renderer/src/usage/subscriptionsStore.ts`（独立 zustand store，**不并入 `useUsageStore`**）：`hydrate` 先画快照；`probeCard`/`probeEnabled` 维护每卡 `probing`、**失败只写 `failures`（不覆盖 snapshot 的好读数）**、成功才替换快照；`saveCredential` 成功即删该卡快照并 `hydrate` 后强制探测；`clearCredential` 同时删快照与失败记录
+- UI：`SubscriptionCard.tsx`（25 卡统一形态：徽章/品牌/plan Tag/状态 Tag/单卡刷新/上移下移；窗口按 `remaining` 决定「剩余 X%」还是「已用 X%」；余额支持 `unlimited`/`reached`；附加行覆盖 banked resets+到期日、订阅到期、Windsurf 缓存提示、`installed === false`、快照超龄、失败原因与 diagnostic `detail`；未配置凭据的手动卡给「立即配置」）；`SubscriptionManageDrawer.tsx`（plan/console/local 分组、`已启用 N / 25`、搜索、每卡 Switch、4 张手动卡内嵌 Cookie/cURL 粘贴区 + Popconfirm 清除）
+- **`PlansView` 是双区块**：`!hydrated` 只挡整个滚动区；账号区块空态降级成区块内紧凑引导，**订阅区块无条件存在**（0 个 API-Key 账号也有「管理订阅」入口）。两个网格各自持有 drag/busy ref，互不干扰；顶部「刷新」`Promise.all` 同时刷账号并强制探测订阅卡；页面首次可见+已水合做一次**非强制**探测（`autoProbedRef` 只触发一次）
+- 凭据安全：粘贴文本只存在于抽屉组件 state 与 IPC 载荷，公开 settings 只有 `credentials: {card: true}`，**不回显、不日志、不写 store**
+- 文案：`usage.subscriptions.*` 四语言 176 键 + `usage.plans.accountsSection`，键集一致且无空串由测试守门

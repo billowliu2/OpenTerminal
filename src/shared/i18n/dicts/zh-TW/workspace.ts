@@ -22,6 +22,7 @@ const workspace: Record<string, string> = {
   'workspace.rail.connecting': '連線中…',
   'workspace.rail.terminalWorkspace': '終端機工作區',
   'workspace.rail.sshWorkspace': 'SSH 工作區',
+  'workspace.rail.usageWorkspace': '套餐工作區',
   'workspace.panel.hideSidebar': '收合側邊欄',
   'workspace.panel.showSidebar': '展開側邊欄',
   'workspace.layout.splitRight': '水平分割',
