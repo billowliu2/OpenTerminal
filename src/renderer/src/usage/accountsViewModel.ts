@@ -20,6 +20,8 @@ export interface AccountLike {
 export interface ProviderLike {
   id: string
   name: string
+  /** Brand mark slug (logos.tsx PROVIDER_ICONS); absent falls back to the letter tile. */
+  logo?: string
 }
 
 export interface MetricLike {

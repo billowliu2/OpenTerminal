@@ -118,6 +118,7 @@ export const warp: ProviderDef = {
   id: 'warp',
   name: 'Warp',
   taglineKey: 'usage.providers.warp.tagline',
+  logo: 'warp',
   docsUrl: 'https://docs.warp.dev/reference/cli/api-keys',
   keyUrl: 'https://docs.warp.dev/reference/cli/api-keys',
   // POST 请求在 parseResponse 内发出；GET 预检无法携带 GraphQL body

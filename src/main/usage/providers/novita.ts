@@ -5,6 +5,7 @@ export const novita: ProviderDef = {
   id: 'novita',
   name: 'Novita',
   taglineKey: 'usage.providers.novita.tagline',
+  logo: 'novita-color',
   docsUrl: 'https://novita.ai/docs/get-started/quickstart',
   keyUrl: 'https://novita.ai/dashboard/key',
   buildRequest(key) {

@@ -14,6 +14,7 @@ import {
 } from '@shared/usage/localUsage'
 import { useSettingsStore } from '@renderer/settings/store'
 import { formatCompactValue } from './charts/format'
+import { AgentMark } from './logos'
 import { useUsageStore } from './usageStore'
 import './usage.css'
 
@@ -129,6 +130,7 @@ function ClientRow({
         <span className="usage-local-caret" aria-hidden>
           {expanded ? <DownOutlined /> : <RightOutlined />}
         </span>
+        <AgentMark client={row.client} name={label} size={26} />
         <span className="usage-local-client">{label}</span>
       </button>
       <div className="usage-local-periods">

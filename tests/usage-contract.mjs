@@ -6,8 +6,9 @@
  * tables below pin the sanitizers that stand between untrusted JSON / IPC input
  * and the rest of the app:
  *
- *   - account input: strings are trimmed, label/regionId cut at 60, enabled
- *     defaults to true, an empty/absent apiKey means "keep the stored key";
+ *   - account input: strings are trimmed, label/regionId/userId cut at 60,
+ *     baseUrl cut at 200, enabled defaults to true, an empty/absent apiKey
+ *     means "keep the stored key";
  *   - settings: refreshMinutes is a strict whitelist (0/5/15/30/60/240) and a
  *     currency must be three uppercase letters — anything else falls back;
  *   - cached results: unknown statuses, unparsable metrics and bogus timestamps
@@ -79,6 +80,51 @@ const accountCases = [
     { providerId: 'x', label: 'L'.repeat(80), regionId: 'R'.repeat(80) },
     { id: '', providerId: 'x', enabled: true, label: 'L'.repeat(60), regionId: 'R'.repeat(60) },
     'label and regionId are truncated at 60'
+  ],
+  [
+    { providerId: 'newapi', baseUrl: '  https://relay.example.com/v1  ', userId: '  42  ' },
+    { id: '', providerId: 'newapi', enabled: true, baseUrl: 'https://relay.example.com/v1', userId: '42' },
+    'gateway baseUrl/userId are trimmed and kept'
+  ],
+  [
+    { providerId: 'newapi', baseUrl: '   ', userId: 42 },
+    { id: '', providerId: 'newapi', enabled: true },
+    'blank/non-string baseUrl and userId leave no key at all'
+  ],
+  [
+    { providerId: 'newapi', baseUrl: 'u'.repeat(260), userId: 'i'.repeat(80) },
+    { id: '', providerId: 'newapi', enabled: true, baseUrl: 'u'.repeat(200), userId: 'i'.repeat(60) },
+    'baseUrl is cut at 200 and userId at 60'
+  ],
+  [
+    { providerId: 'newapi', currency: '  CNY  ' },
+    { id: '', providerId: 'newapi', enabled: true, currency: 'CNY' },
+    'currency override accepts CNY after trimming'
+  ],
+  [
+    { providerId: 'newapi', currency: 'USD' },
+    { id: '', providerId: 'newapi', enabled: true, currency: 'USD' },
+    'currency override accepts USD'
+  ],
+  [
+    { providerId: 'newapi', currency: 'EUR' },
+    { id: '', providerId: 'newapi', enabled: true },
+    'an unsupported currency override is dropped'
+  ],
+  [
+    { providerId: 'newapi', currency: 'cny' },
+    { id: '', providerId: 'newapi', enabled: true },
+    'a lowercase currency override is dropped'
+  ],
+  [
+    { providerId: 'newapi', currency: 42 },
+    { id: '', providerId: 'newapi', enabled: true },
+    'a non-string currency override is dropped'
+  ],
+  [
+    { providerId: 'newapi', currency: '   ' },
+    { id: '', providerId: 'newapi', enabled: true },
+    'a blank currency override leaves no key at all'
   ],
   [
     null,

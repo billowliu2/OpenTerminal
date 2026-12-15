@@ -5,6 +5,7 @@ export const deepseek: ProviderDef = {
   id: 'deepseek',
   name: 'DeepSeek',
   taglineKey: 'usage.providers.deepseek.tagline',
+  logo: 'deepseek-color',
   docsUrl: 'https://api-docs.deepseek.com/api/get-user-balance/',
   keyUrl: 'https://platform.deepseek.com/api_keys',
   buildRequest(key) {

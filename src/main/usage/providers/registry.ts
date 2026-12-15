@@ -14,6 +14,8 @@ import { ollamaCloud } from './ollama-cloud'
 import { cursor } from './cursor'
 import { copilot } from './copilot'
 import { warp } from './warp'
+import { newapi } from './newapi'
+import { sub2api } from './sub2api'
 
 /** 新增 provider：写一个适配器文件并在这里登记（顺序即 UI 顺序） */
 export const PROVIDERS: ProviderDef[] = [
@@ -35,7 +37,9 @@ export const PROVIDERS: ProviderDef[] = [
   ollamaCloud,
   cursor,
   copilot,
-  warp
+  warp,
+  newapi,
+  sub2api
 ]
 
 export function getProvider(id: string): ProviderDef | undefined {
@@ -58,6 +62,10 @@ export function getProviderMeta(_locale: UsageLocale = 'zh-CN'): UsageProviderMe
     regions: def.regions?.map((r) => ({ ...r })),
     docsUrl: def.docsUrl,
     keyUrl: def.keyUrl,
-    taglineKey: def.taglineKey
+    taglineKey: def.taglineKey,
+    logo: def.logo,
+    requiresBaseUrl: def.requiresBaseUrl,
+    requiresUserId: def.requiresUserId,
+    supportsCurrencyOverride: def.supportsCurrencyOverride
   }))
 }

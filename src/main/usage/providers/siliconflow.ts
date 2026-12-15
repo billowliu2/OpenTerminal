@@ -14,6 +14,7 @@ function siliconflowDef(site: 'cn' | 'intl'): ProviderDef {
     id,
     name: intl ? 'SiliconFlow Intl' : 'SiliconFlow',
     taglineKey: `usage.providers.${id}.tagline`,
+    logo: 'siliconcloud-color',
     // 中国站文档已不提供 API 参考，改指向现有的快速开始
     docsUrl: intl
       ? 'https://docs.siliconflow.com/cn/api-reference/userinfo/get-user-info'

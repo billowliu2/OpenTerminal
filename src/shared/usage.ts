@@ -39,13 +39,30 @@ export interface UsageProviderMeta {
   keyUrl: string
   /** 副标题的 i18n key，由渲染层 t() 展开。 */
   taglineKey: string
+  /** 品牌图标 slug（渲染层 logos.tsx 的 PROVIDER_ICONS）；缺省画字母块。 */
+  logo?: string
+  /** 自建网关类 provider：账号必须填站点根地址，渲染层据此显示输入框。 */
+  requiresBaseUrl?: boolean
+  /** 需要额外的用户 ID（newapi 的 New-Api-User 请求头）。 */
+  requiresUserId?: boolean
+  /** 账号可手选币种覆盖站点符号（目前仅 NewAPI/OneAPI）。 */
+  supportsCurrencyOverride?: boolean
 }
+
+/** 账号级币种覆盖：只允许人民币 / 美元，缺省 = 跟随站点符号。 */
+export type UsageCurrencyOverride = 'CNY' | 'USD'
 
 export interface UsageAccount {
   id: string
   providerId: string
   label?: string
   regionId?: string
+  /** 自建网关的站点根地址（非机密，可公开下发）。 */
+  baseUrl?: string
+  /** 网关账号的用户 ID（非机密）。 */
+  userId?: string
+  /** 手动指定该账号金额的显示币种；缺省跟随站点配置。 */
+  currency?: UsageCurrencyOverride
   enabled: boolean
   /** 是否已存密钥；密钥本身只在主进程。 */
   hasKey: boolean
@@ -114,7 +131,7 @@ export const USAGE_DEFAULT_SETTINGS: UsageSettings = {
   alerts: DEFAULT_USAGE_ALERT_SETTINGS
 }
 
-/** 套餐卡顺序上限：19 家 × 多账号远达不到，超出视为损坏输入。 */
+/** 套餐卡顺序上限：21 家 × 多账号远达不到，超出视为损坏输入。 */
 export const USAGE_PLAN_ORDER_MAX = 500
 /** 单个 key 的长度上限（provider id + 序号，正常 < 60）。 */
 const PLAN_ORDER_KEY_MAX = 128
@@ -126,11 +143,17 @@ export function accountKey(providerId: string, index: number): string {
 
 export interface ParseContext {
   regionId?: string
+  /** 当前账号的站点根地址 / 用户 ID（自建网关类适配器在 parseResponse 里拼请求） */
+  baseUrl?: string
+  userId?: string
+  /** 账号级币种覆盖（NewAPI/OneAPI）；缺省或非法值由适配器回退站点符号 */
+  currency?: UsageCurrencyOverride
   /** 当前账号的明文密钥，仅供适配器在主进程内追加请求时复用 */
   key?: string
   /**
    * 主进程注入的请求通道（已带超时与 URL 校验）。
    * 适配器不得自行 net.fetch —— POST 只有 GraphQL 类端点会用。
+   * `headers` 由适配器全权决定（Bearer / 厂商自定义头），method 仍限 GET/POST。
    */
   fetch?: (
     url: string,
@@ -155,6 +178,13 @@ function truncate(value: unknown, max: number): string | undefined {
   return trimmed.length > max ? trimmed.slice(0, max) : trimmed
 }
 
+/** 账号级币种覆盖清洗：只接受 CNY / USD（去空白后精确匹配），其余一律丢弃。 */
+export function sanitizeUsageCurrency(raw: unknown): UsageCurrencyOverride | undefined {
+  if (typeof raw !== 'string') return undefined
+  const value = raw.trim()
+  return value === 'CNY' || value === 'USD' ? value : undefined
+}
+
 /** 渲染层 / IPC 传入的账号数据一律过这里，存储层不再重复修补。 */
 export function sanitizeUsageAccountInput(raw: unknown): UsageAccountInput {
   const src = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
@@ -167,6 +197,12 @@ export function sanitizeUsageAccountInput(raw: unknown): UsageAccountInput {
   if (label !== undefined) out.label = label
   const regionId = truncate(src.regionId, 60)
   if (regionId !== undefined) out.regionId = regionId
+  const baseUrl = truncate(src.baseUrl, 200)
+  if (baseUrl !== undefined) out.baseUrl = baseUrl
+  const userId = truncate(src.userId, 60)
+  if (userId !== undefined) out.userId = userId
+  const currency = sanitizeUsageCurrency(src.currency)
+  if (currency !== undefined) out.currency = currency
   const apiKey = typeof src.apiKey === 'string' ? src.apiKey.trim() : ''
   if (apiKey.length > 0) out.apiKey = apiKey
   return out

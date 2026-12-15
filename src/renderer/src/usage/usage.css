@@ -242,6 +242,30 @@
   border: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
 }
 
+/* Brand marks bring their own tile, colour or app icon, so the wrapper only
+   sizes and clips them. */
+.usage-logo {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.usage-logo svg {
+  display: block;
+}
+
+.usage-logo-img {
+  display: block;
+  object-fit: contain;
+}
+
+.usage-logo.is-invert svg {
+  filter: invert(1);
+}
+
 .usage-account-rows {
   border: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
   border-radius: 10px;
@@ -1114,6 +1138,39 @@
   min-height: 120px;
 }
 
+/* Chart + model comparison as a two-column row on wide screens. */
+.usage-trends-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (min-width: 1200px) {
+  .usage-trends-duo {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+
+  /* No comparison card: the chart keeps the whole row. */
+  .usage-trends-duo.is-solo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The comparison column borrows the chart row's height: taking the card out
+     of flow stops it from growing the row, so a long model list scrolls inside
+     while both cards stay the same height. */
+  .usage-trends-scroll-slot {
+    position: relative;
+    min-height: 0;
+  }
+
+  .usage-trends-scroll-slot > .usage-trends-card {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+  }
+}
+
 .usage-trends-link-button {
   border: none;
   background: transparent;
@@ -1420,6 +1477,8 @@
 .usage-chart-frame {
   position: relative;
   width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
   outline: none;
 }
 
@@ -1951,8 +2010,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 11px;
-  color: var(--ot-text-muted, #8a8a8a);
+  font-size: 12px;
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-summary-ok {
@@ -1977,8 +2036,8 @@
 }
 
 .usage-push-keep-hint {
-  font-size: 11px;
-  color: var(--ot-text-muted, #8a8a8a);
+  font-size: 12px;
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-channels {
@@ -1994,7 +2053,10 @@
   padding: 12px 14px;
   border: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
   border-radius: 10px;
-  background: var(--ot-surface-raised, rgba(255, 255, 255, 0.05));
+  /* Theme-derived, like the surrounding card: --ot-surface-raised is a fixed
+     near-black in dark themes, which reads as a foreign black tile on tinted
+     themes such as solarized-dark. */
+  background: var(--ot-surface, rgba(255, 255, 255, 0.05));
 }
 
 .usage-push-channel-head {
@@ -2020,8 +2082,8 @@
 }
 
 .usage-push-channel-host {
-  font-size: 10px;
-  color: var(--ot-text-muted, #8a8a8a);
+  font-size: 11px;
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2032,15 +2094,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
   cursor: pointer;
 }
 
 .usage-push-channel-hint {
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--ot-text-muted, #8a8a8a);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-fields {
@@ -2057,7 +2119,7 @@
 }
 
 .usage-push-field-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
@@ -2068,6 +2130,15 @@
   flex-wrap: wrap;
 }
 
+/* Disabled buttons keep a readable label: antd's disabled text is 25% white,
+   which all but vanishes on a tinted surface. */
+.usage-push .ant-btn[disabled],
+.usage-push .ant-btn[disabled]:hover {
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
+  border-color: var(--ot-border, rgba(255, 255, 255, 0.16));
+  background: transparent;
+}
+
 .usage-push-logs-head {
   display: flex;
   align-items: center;
@@ -2076,8 +2147,8 @@
 }
 
 .usage-push-logs-empty {
-  font-size: 11px;
-  color: var(--ot-text-muted, #8a8a8a);
+  font-size: 12px;
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-logs {
@@ -2096,7 +2167,7 @@
   flex-wrap: wrap;
   padding: 4px 0;
   border-bottom: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
@@ -2106,11 +2177,11 @@
 
 .usage-push-log-time {
   min-width: 64px;
-  color: var(--ot-text-muted, #8a8a8a);
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-log-kind {
-  color: var(--ot-text-muted, #8a8a8a);
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-log-ok {
@@ -2122,7 +2193,7 @@
 }
 
 .usage-push-log-count {
-  color: var(--ot-text-muted, #8a8a8a);
+  color: var(--ot-text-secondary, rgba(255, 255, 255, 0.55));
 }
 
 .usage-push-log-error {
@@ -2154,6 +2225,19 @@
 
 .usage-agents-local-slot {
   display: contents;
+}
+
+/* Centre the page content: a full-width agent list stretches provider rows
+   across the whole window on a large monitor. The width follows the window
+   (76vw) between a readable floor and ceiling, so it is never a fixed strip. */
+.usage-agents-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: clamp(1080px, 76vw, 1600px);
+  margin-inline: auto;
+  min-height: 0;
 }
 
 .usage-agents-header {
@@ -3220,10 +3304,6 @@
 
 .usage-subscription-note.is-warning {
   color: var(--ot-warning-fg, #d29922);
-}
-
-.usage-subscription-note.is-error {
-  color: var(--ot-danger-fg, #f85149);
 }
 
 .usage-subscription-note.is-muted {

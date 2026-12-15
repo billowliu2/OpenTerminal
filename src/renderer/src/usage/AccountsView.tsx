@@ -18,6 +18,7 @@ import {
   type RelativeTime
 } from './accountsViewModel'
 import { AccountDrawer } from './AccountDrawer'
+import { ProviderMark } from './logos'
 import { useUsageStore } from './usageStore'
 import './usage.css'
 
@@ -25,11 +26,6 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) return error.message
   if (typeof error === 'string' && error.trim().length > 0) return error
   return String(error)
-}
-
-function providerInitial(name: string): string {
-  const trimmed = name.trim()
-  return trimmed.length > 0 ? trimmed[0].toUpperCase() : '?'
 }
 
 function truncate(text: string, max = 72): string {
@@ -153,9 +149,7 @@ export function AccountsView(): React.JSX.Element {
       key: provider.id,
       label: (
         <div className="usage-provider-option">
-          <span className="usage-avatar" aria-hidden>
-            {providerInitial(provider.name)}
-          </span>
+          <ProviderMark slug={provider.logo} name={provider.name} size={22} />
           <span className="usage-provider-option-text">
             <span className="usage-provider-option-name">{provider.name}</span>
             <span className="usage-provider-option-tagline">{t(provider.taglineKey)}</span>
@@ -257,9 +251,7 @@ export function AccountsView(): React.JSX.Element {
           {groups.map((group) => (
             <section className="usage-account-group" key={group.provider.id}>
               <header className="usage-group-head">
-                <span className="usage-avatar" aria-hidden>
-                  {providerInitial(group.provider.name)}
-                </span>
+                <ProviderMark slug={group.provider.logo} name={group.provider.name} size={30} />
                 <span className="usage-group-name">{group.provider.name}</span>
                 <span className="usage-group-count">
                   {t('usage.accounts.groupCount', { count: group.accounts.length })}

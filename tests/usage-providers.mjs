@@ -1,14 +1,16 @@
 /**
  * Provider adapter self-test (usage-providers.mjs).
  *
- * Loads the bundled registry (all 19 adapters) and feeds each one fixture JSON,
+ * Loads the bundled registry (all 21 adapters) and feeds each one fixture JSON,
  * so endpoint drift or a dropped field fails here instead of in the UI. No test
  * touches the network: adapters that issue their own request get a fake
  * `ctx.fetch` that captures the request and returns a canned Response.
  *
  * Coverage per provider: one normal parse + one error shape. The signature-path
  * providers (deepseek / zhipu / kimi / openrouter / volcengine, plus Warp's POST
- * and Cursor's cookie) are asserted in more detail. The last block checks the
+ * and Cursor's cookie) are asserted in more detail, and the two self-hosted
+ * gateways (newapi / sub2api) get the full request path: base URL normalization,
+ * admin headers, status caching and every fallback branch. The last block checks the
  * renderer-facing metadata and that every tagline key resolves in all four
  * languages (a missing translation must not fall back to the key).
  *
@@ -58,21 +60,23 @@ const EXPECTED_IDS = [
   'ollama-cloud',
   'cursor',
   'copilot',
-  'warp'
+  'warp',
+  'newapi',
+  'sub2api'
 ]
-ok(PROVIDERS.length === 19, '19 providers are registered')
+ok(PROVIDERS.length === 21, '21 providers are registered')
 ok(PROVIDERS.map((p) => p.id).join(',') === EXPECTED_IDS.join(','), 'registry order matches the source project')
 ok(getProvider('deepseek')?.id === 'deepseek', 'getProvider resolves a known id')
 ok(getProvider('nope') === undefined, 'getProvider of an unknown id is undefined')
 const byName = providersByName()
-ok(byName.length === 19 && byName !== PROVIDERS, 'providersByName returns a sorted copy')
+ok(byName.length === 21 && byName !== PROVIDERS, 'providersByName returns a sorted copy')
 ok(
   byName.every((p, i) => i === 0 || byName[i - 1].name.localeCompare(p.name) <= 0),
   'providersByName is sorted by display name'
 )
 
 const meta = getProviderMeta('en')
-ok(meta.length === 19, 'getProviderMeta returns every provider')
+ok(meta.length === 21, 'getProviderMeta returns every provider')
 ok(
   meta.every((m) => typeof m.taglineKey === 'string' && m.taglineKey.startsWith('usage.providers.')),
   'meta carries a tagline key, not a rendered string'
@@ -89,6 +93,21 @@ ok(
 )
 volcMeta.regions[0].id = 'mutated'
 ok(getProvider('volcengine').regions[0].id === 'cn-beijing', 'meta regions are copies, not live definitions')
+ok(
+  meta.find((m) => m.id === 'newapi')?.requiresBaseUrl === true &&
+    meta.find((m) => m.id === 'newapi')?.requiresUserId === true,
+  'newapi meta asks the drawer for both baseUrl and userId'
+)
+ok(
+  meta.find((m) => m.id === 'sub2api')?.requiresBaseUrl === true &&
+    meta.find((m) => m.id === 'sub2api')?.requiresUserId !== true,
+  'sub2api meta asks for baseUrl only'
+)
+ok(
+  meta.find((m) => m.id === 'newapi')?.supportsCurrencyOverride === true &&
+    meta.find((m) => m.id === 'sub2api')?.supportsCurrencyOverride !== true,
+  'only newapi meta exposes the currency override selector'
+)
 
 // ---- 2. i18n taglines (all four languages) ------------------------------------
 for (const language of ['zh-CN', 'zh-TW', 'en', 'ja']) {
@@ -407,6 +426,402 @@ const zh = { locale: 'zh-CN' }
     getProvider('warp').parseResponse({}, { ...zh, key: 'wk-1', fetch: async () => resp({ errors: [{ message: 'nope' }] }) }),
     'warp surfaces GraphQL-level errors',
     'nope'
+  )
+}
+
+// newapi: admin token + user id, wallet math through /api/status
+{
+  const captured = []
+  const fetchFn = async (url, headers) => {
+    captured.push({ url, headers })
+    if (url.endsWith('/api/user/self')) {
+      return resp({ success: true, data: { quota: 2500000, used_quota: 5000000 } })
+    }
+    if (url.endsWith('/api/status')) {
+      return resp({ data: { quota_per_unit: 500000, custom_currency_symbol: '¥' } })
+    }
+    if (url.endsWith('/api/subscription/self')) {
+      return resp({
+        data: [
+          // some versions nest the fields, some flatten them
+          { subscription: { amount_total: 1000000, amount_used: 250000, next_reset_time: 1767225600 } }
+        ]
+      })
+    }
+    return resp({}, 404)
+  }
+  const metrics = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 'access-token',
+    userId: ' 42 ',
+    baseUrl: ' https://relay.example.com/v1/ ',
+    fetch: fetchFn
+  })
+  ok(metrics.length === 2 && metrics[0].id === 'newapi-subscription-0', 'newapi lists the subscription row before the wallet')
+  ok(
+    metrics[0].percent === 25 && metrics[0].unit === 'CNY' && metrics[0].label === '订阅',
+    'newapi scales subscription units by quota_per_unit and maps ¥ to CNY'
+  )
+  ok(metrics[0].resetsAt === 1767225600000, 'newapi turns a second-precision next_reset_time into epoch ms')
+  ok(
+    metrics[1].remaining === 5 && metrics[1].used === 10 && metrics[1].total === 15,
+    'newapi divides wallet quota/used_quota by quota_per_unit'
+  )
+  ok(metrics[1].unit === 'CNY' && metrics[1].kind === 'balance', 'newapi reports the wallet in the site currency')
+  ok(
+    captured[0].url === 'https://relay.example.com/api/user/self',
+    'newapi strips one trailing /v1 before calling the admin API'
+  )
+  ok(
+    captured[0].headers.Authorization === 'Bearer access-token' && captured[0].headers['New-Api-User'] === '42',
+    'newapi sends the console token plus a trimmed New-Api-User header'
+  )
+}
+
+// newapi: 0/0 is unlimited, and a dead /api/status falls back to the factory rate
+{
+  const zero = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://zero.example.com',
+    fetch: async (url) =>
+      url.endsWith('/api/user/self') ? resp({ success: true, data: { quota: 0, used_quota: 0 } }) : resp({}, 404)
+  })
+  ok(
+    zero.length === 1 && zero[0].kind === 'percent' && zero[0].unit === 'unlimited',
+    'newapi reads 0/0 as unlimited instead of a zero balance'
+  )
+
+  const down = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://down.example.com',
+    fetch: async (url) =>
+      url.endsWith('/api/user/self')
+        ? resp({ success: true, data: { quota: 1000000, used_quota: 0 } })
+        : resp({}, 500)
+  })
+  ok(
+    down.length === 1 && down[0].remaining === 2 && down[0].unit === 'USD',
+    'newapi falls back to quota_per_unit 500000 and $ when /api/status fails'
+  )
+  // The failed read above must not be cached: a working status now wins.
+  const recovered = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://down.example.com',
+    fetch: async (url) =>
+      url.endsWith('/api/user/self')
+        ? resp({ success: true, data: { quota: 1000000, used_quota: 0 } })
+        : resp({ data: { quota_per_unit: 250000, custom_currency_symbol: '$' } })
+  })
+  ok(recovered[0].remaining === 4, 'a failed status read is not cached (the next read retries)')
+}
+
+// newapi: a successful status read is cached per normalized site
+{
+  const calls = []
+  const siteFetch = (status) => async (url) => {
+    calls.push(url)
+    if (url.endsWith('/api/user/self')) return resp({ success: true, data: { quota: 1000000, used_quota: 0 } })
+    if (url.endsWith('/api/status')) return status()
+    return resp({}, 404)
+  }
+  const first = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://cache.example.com',
+    fetch: siteFetch(() => resp({ data: { quota_per_unit: 1000000, custom_currency_symbol: '€' } }))
+  })
+  ok(first[0].remaining === 1 && first[0].unit === '€', 'newapi keeps an unknown currency symbol instead of claiming USD')
+  const before = calls.filter((u) => u.endsWith('/api/status')).length
+  // Trailing slash must normalize to the same cache key.
+  const second = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://cache.example.com/',
+    fetch: siteFetch(() => resp({}, 500))
+  })
+  ok(
+    calls.filter((u) => u.endsWith('/api/status')).length === before,
+    'newapi serves the status rate from the 5-minute cache'
+  )
+  ok(second[0].remaining === 1 && second[0].unit === '€', 'the cached rate still converts the wallet')
+}
+
+// newapi: the generic currency sign ¤ means "no fiat currency" -> credits
+{
+  const rows = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://credits.example.com',
+    fetch: async (url) => {
+      if (url.endsWith('/api/user/self')) return resp({ success: true, data: { quota: 1500000, used_quota: 500000 } })
+      if (url.endsWith('/api/status')) return resp({ data: { quota_per_unit: 500000, custom_currency_symbol: '¤' } })
+      return resp({}, 404)
+    }
+  })
+  const wallet = rows.find((r) => r.kind === 'balance')
+  ok(wallet !== undefined && wallet.unit === 'credits', 'newapi maps the generic ¤ symbol to credits, not $/¥')
+  ok(wallet.remaining === 3 && wallet.used === 1, 'credits wallet still divides by quota_per_unit')
+}
+
+// newapi: account-level currency override wins over the site symbol; auto stays ¤ -> credits
+{
+  const fetchFor = (symbol) => async (url) => {
+    if (url.endsWith('/api/user/self')) return resp({ success: true, data: { quota: 1500000, used_quota: 500000 } })
+    if (url.endsWith('/api/status')) return resp({ data: { quota_per_unit: 500000, custom_currency_symbol: symbol } })
+    if (url.endsWith('/api/subscription/self')) {
+      return resp({ data: [{ amount_total: 1000000, amount_used: 250000 }] })
+    }
+    return resp({}, 404)
+  }
+  const autoCredits = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://override-auto.example.com',
+    fetch: fetchFor('¤')
+  })
+  ok(
+    autoCredits.every((m) => m.unit === 'credits'),
+    'auto mode keeps ¤ -> credits for every row'
+  )
+  const forcedCny = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://override-cny.example.com',
+    currency: 'CNY',
+    fetch: fetchFor('¤')
+  })
+  ok(
+    forcedCny.length === 2 && forcedCny.every((m) => m.unit === 'CNY'),
+    'manual CNY overrides the site ¤ symbol on subscription and wallet rows'
+  )
+  const forcedUsd = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://override-usd.example.com',
+    currency: 'USD',
+    fetch: fetchFor('¥')
+  })
+  ok(
+    forcedUsd.length === 2 && forcedUsd.every((m) => m.unit === 'USD'),
+    'manual USD overrides the site ¥ symbol on subscription and wallet rows'
+  )
+  const badOverride = await getProvider('newapi').parseResponse({}, {
+    ...zh,
+    key: 't',
+    userId: '1',
+    baseUrl: 'https://override-bad.example.com',
+    currency: 'EUR',
+    fetch: fetchFor('¥')
+  })
+  ok(
+    badOverride.every((m) => m.unit === 'CNY'),
+    'an unsupported currency override falls back to the site symbol'
+  )
+}
+
+// newapi: error shapes
+{
+  await throws(
+    getProvider('newapi').parseResponse({}, {
+      ...zh,
+      key: 't',
+      baseUrl: 'https://x.example.com',
+      fetch: async () => resp({})
+    }),
+    'newapi requires the console user id',
+    'New-Api-User'
+  )
+  await throws(
+    getProvider('newapi').parseResponse({}, { ...zh, key: 't', userId: '1', fetch: async () => resp({}) }),
+    'newapi requires a site address',
+    '站点地址'
+  )
+  await throws(
+    getProvider('newapi').parseResponse({}, {
+      ...zh,
+      key: 't',
+      userId: '1',
+      baseUrl: 'https://bad.example.com',
+      fetch: async () => resp({}, 401)
+    }),
+    'newapi maps 401 to an invalid key',
+    'Key 无效'
+  )
+  await throws(
+    getProvider('newapi').parseResponse({}, {
+      ...zh,
+      key: 't',
+      userId: '1',
+      baseUrl: 'https://bad.example.com',
+      fetch: async () => resp({ success: false, message: '无效的访问令牌' })
+    }),
+    'newapi surfaces the site message on success:false',
+    '无效的访问令牌'
+  )
+  await throws(
+    getProvider('newapi').parseResponse({}, {
+      ...zh,
+      key: 't',
+      userId: '1',
+      baseUrl: 'https://bad.example.com',
+      fetch: async () => resp({ success: true })
+    }),
+    'newapi rejects a body without data',
+    '缺少 data'
+  )
+}
+
+// sub2api: quota window + rate limits, one invalid entry skipped
+{
+  const captured = []
+  const fetchFn = async (url, headers) => {
+    captured.push({ url, headers })
+    return resp({
+      isValid: true,
+      mode: 'quota',
+      quota: { limit: 20, used: 5, remaining: 15 },
+      rate_limits: [
+        { window: '5h', limit: 10, used: 2.5, reset_at: '2026-12-14T03:00:00Z' },
+        { window: '1d', limit: 20, used: '5' },
+        { window: '7d', limit: 40, used: 10 },
+        { window: '30d', limit: 0, used: 0 }
+      ]
+    })
+  }
+  const metrics = await getProvider('sub2api').parseResponse({}, {
+    ...zh,
+    key: 'sk-gw',
+    baseUrl: 'https://gw.example.com/v1',
+    fetch: fetchFn
+  })
+  ok(metrics.length === 4 && metrics[0].id === 'sub2api-quota', 'sub2api parses the quota window first')
+  ok(
+    metrics[0].percent === 25 && metrics[0].unit === 'USD' && metrics[0].label === '额度',
+    'sub2api reports used/limit as a percent in USD'
+  )
+  ok(metrics[1].label === '5 小时窗口' && metrics[1].percent === 25, 'sub2api labels the 5h rate-limit window')
+  ok(metrics[1].resetsAt === Date.parse('2026-12-14T03:00:00Z'), 'sub2api parses the RFC3339 reset_at')
+  ok(metrics[2].label === '每日' && metrics[2].percent === 25, 'sub2api labels the 1d window and accepts numeric strings')
+  ok(metrics[3].label === '每周窗口' && metrics[3].percent === 25, 'sub2api labels the 7d window')
+  ok(!metrics.some((m) => m.label === '30d'), 'a zero-limit rate-limit entry is skipped')
+  ok(
+    captured[0].url === 'https://gw.example.com/v1/usage',
+    'sub2api strips one trailing /v1 and appends /v1/usage'
+  )
+  ok(captured[0].headers.Authorization === 'Bearer sk-gw', 'sub2api reuses the inference key as a Bearer token')
+}
+
+// sub2api: unrestricted subscription windows, then the wallet fallback
+{
+  const unrestricted = await getProvider('sub2api').parseResponse({}, {
+    ...zh,
+    key: 'sk',
+    baseUrl: 'https://u.example.com',
+    fetch: async () =>
+      resp({
+        isValid: true,
+        mode: 'unrestricted',
+        subscription: {
+          daily_usage_usd: 1,
+          daily_limit_usd: 4,
+          weekly_usage_usd: '10',
+          weekly_limit_usd: 40,
+          // usage missing -> the monthly window is not a usable row
+          monthly_limit_usd: 100
+        }
+      })
+  })
+  ok(
+    unrestricted.length === 2 && unrestricted[0].label === '每日' && unrestricted[0].percent === 25,
+    'sub2api reads the daily subscription window in unrestricted mode'
+  )
+  ok(unrestricted[1].label === '每周窗口' && unrestricted[1].percent === 25, 'and the weekly window')
+  ok(unrestricted.every((m) => m.unit === 'USD'), 'subscription windows settle in USD')
+
+  const quotaMode = await getProvider('sub2api').parseResponse({}, {
+    ...zh,
+    key: 'sk',
+    baseUrl: 'https://u.example.com',
+    fetch: async () =>
+      resp({
+        isValid: true,
+        mode: 'quota',
+        subscription: { daily_usage_usd: 1, daily_limit_usd: 4 },
+        balance: 12.5
+      })
+  })
+  ok(
+    quotaMode.length === 1 && quotaMode[0].kind === 'balance' && quotaMode[0].remaining === 12.5,
+    'sub2api ignores subscription fields outside unrestricted mode and falls back to the balance'
+  )
+
+  const remainingOnly = await getProvider('sub2api').parseResponse({}, {
+    ...zh,
+    key: 'sk',
+    baseUrl: 'https://u.example.com',
+    fetch: async () => resp({ isValid: true, mode: 'quota', remaining: 3 })
+  })
+  ok(remainingOnly[0].remaining === 3, 'sub2api uses remaining when balance is absent')
+}
+
+// sub2api: error shapes
+{
+  await throws(
+    getProvider('sub2api').parseResponse({}, {
+      ...zh,
+      key: 'sk',
+      baseUrl: 'https://gw.example.com',
+      fetch: async () => resp({ isValid: true })
+    }),
+    'sub2api rejects a body without mode',
+    'mode'
+  )
+  await throws(
+    getProvider('sub2api').parseResponse({}, {
+      ...zh,
+      key: 'sk',
+      baseUrl: 'https://gw.example.com',
+      fetch: async () => resp({ isValid: false, mode: 'quota' })
+    }),
+    'sub2api maps isValid:false to an invalid key',
+    'API Key 无效'
+  )
+  await throws(
+    getProvider('sub2api').parseResponse({}, {
+      ...zh,
+      key: 'sk',
+      baseUrl: 'https://gw.example.com',
+      fetch: async () => resp({}, 401)
+    }),
+    'sub2api maps 401 to an invalid key',
+    'API Key 无效'
+  )
+  await throws(
+    getProvider('sub2api').parseResponse({}, { ...zh, key: 'sk', fetch: async () => resp({}) }),
+    'sub2api requires a site address',
+    '站点地址'
+  )
+  await throws(
+    getProvider('sub2api').parseResponse({}, {
+      ...zh,
+      key: 'sk',
+      baseUrl: 'https://gw.example.com',
+      fetch: async () => resp({ isValid: true, mode: 'quota' })
+    }),
+    'sub2api reports a body with no usable window or balance',
+    '没有额度'
   )
 }
 

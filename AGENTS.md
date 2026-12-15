@@ -72,6 +72,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - 浅色主题：内置 ANSI 调色板 16 色 + fg 全部 ≥4.5:1（`tests/theme-contrast.mjs` 守门；改色用 `darkenToRatio` 统一算法，不许手挑）；`minimumContrastRatio` = 用户设置 `terminal.minimumContrastRatio`（默认 **4.5**，1 = 关闭），背景图场景保底 4.5（xterm 把透明背景当黑）；计算在 `shared/contrastFloor.ts`（纯模块，`tests/contrast-floor.mjs` 守门），构造 + 热更两处都要用（正确拼写是 `minimumContrastRatio`）；浅色关 `drawBoldTextInBrightColors`；antd 浅色用 `defaultAlgorithm`（没有 lightAlgorithm）
 - **为什么要这个下限**：有些全屏程序（如 Doubao CLI）会自绘**浅色背景**（消息卡片）却沿用终端的默认字色 —— 它按「宿主终端的调色板」选卡片色，而 ConPTY 的伪控制台默认是 Windows 传统色（白 = #f0f0f0），node-pty 又够不到伪控制台的调色板（Windows Terminal 是自己配的，所以那边显示深卡片+白字、正常）。深色主题下默认字色接近白 → **白字白底，完全看不见**。xterm 的对比度下限只调整「对比度低于下限」的单元格，所以主题自身的颜色不受影响，被程序画坏的单元格会被自动加深/提亮（实测 Doubao 卡片从 1.05:1 回到 10:1）
 - 背景图三铁律：① `.terminal-view.has-bg-image .terminal-view-dock` 底衬强制 `#0d1117`，不能用 `--chrome-bg`（浅色下会把图洗白）；② MCR 提到 4.5（xterm 把透明背景当黑色亮度，会自动提亮深色前景）；③ 压暗层 `settings.terminal.backgroundImageDim`（0–90，默认 0）纯黑 scrim 靠 DOM 序压图（z-index 同层、位于图后 xterm 前），dim=0 不渲染零成本
+- **背景图防呆**：`has-bg-image` 只在图片**真正加载成功**时才挂（`useBackgroundImageReady` 用 `Image()` 预载 `otimg://` URL）。文件被删 / 读取被拒时按「没配背景图」处理——底衬、透明 xterm 表面、4.5 MCR 全走无图分支，否则只剩一层黑底、看起来像主题失效。设置项**不清空**，文件恢复后自动回来。因此主题 / 对比度两个 effect 的依赖是 `themeOpts, bgActive` / `contrastOpts, bgActive`（`tests/terminal-theme-deps.mjs` 守这个契约），`bgActive` 只在路径变化或加载落定后翻转，不会在拖 opacity 滑杆时烧图集
 - 标签强调色：`settings.tabAccentColor`（默认 `#3fb950`）经 `--tab-accent` 生效；`--tab-accent-fg` 明暗自适应
 - antd 的 `colorPrimary` 由应用固定为 `semantic.ts` 的 `PRIMARY_COLOR`；画在主色填充上的标签色用 `onPrimaryLabel()` 对**填充色**推导，不要用对 chrome 背景推导的 `--tab-accent-fg`（后者在主色蓝上实测 1.5–1.9:1）
 
@@ -142,7 +143,11 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 
 - 契约 `src/shared/usage.ts`：`UsageAccount` 只有 `hasKey`，任何公开形状都不得带 apiKey/密文；sanitize 纯函数是 IPC 与缓存文件的唯一入口
 - 账号密文在 `src/main/usage/accountsStore.ts`（safeStorage、`plain:` 迁移、损坏文件 `.bak`），密钥只经 `getSecret` 进主进程刷新链路
-- 19 家适配器在 `src/main/usage/providers/`（按 registry 顺序）；文案 key 为 `usage.providers.<id>.tagline`，zh-TW/ja 必须真译，缺译会显示成 key
+- 21 家适配器在 `src/main/usage/providers/`（按 registry 顺序）；文案 key 为 `usage.providers.<id>.tagline`，zh-TW/ja 必须真译，缺译会显示成 key
+- 自建网关两家（`newapi` / `sub2api`）都是 `skipPreflight`：`buildRequest` 只返回占位地址，真实请求在 `parseResponse` 内经 `ctx.fetch` 发；账号必须填 `baseUrl`（`normalizeBase` 去尾 `/` 再剥一层 `/v1`）。凭据不同——NewAPI 要网页后台 Access Token + `New-Api-User` 头（账号 `userId`），Sub2API 复用推理 key
+- NewAPI 的 `/api/status`（`quota_per_unit` + `custom_currency_symbol`）模块级缓存 5 分钟且**只缓存成功**，失败回退 500000 / `$`；币种归一 `¥`/`￥`→CNY、`$`→USD、`¤`→credits（配额）、未知符号原样当 unit（别谎报 USD）。账号可选 `currency: 'CNY' | 'USD'` 覆盖站点符号（`supportsCurrencyOverride` 控制表单显示，保存/测试连接都携带）；钱包 `quota`/`used_quota` 都除 qpu，0/0 = 无限（`unit:'unlimited'`）；订阅行在前钱包行在后，`next_reset_time` 秒/毫秒都收
+- Sub2API `GET {base}/v1/usage`：`isValid:false` → keyInvalid，缺 `mode` → notGateway；行序 quota → rate_limits（5h/1d/7d）→ 仅 `mode==='unrestricted'` 才出订阅日/周/月窗口 → 全空才用 `balance`/`remaining` 兜底 → 仍空 noUsage；`reset_at` 走 `Date.parse`
+- 账号可选字段 `baseUrl`（≤200）/`userId`（≤60）/`currency`（仅 CNY/USD）：`sanitizeUsageAccountInput` 空串/非字符串**不产键**，`accountsStore` 落盘与 `toPublic` 都带、更新时省略即删除，`refresh.ts` 经 `ParseContext` 交给适配器；渲染层表单只在对应 provider capability 为真时提交这些字段
 - provider 请求只在主进程 `refresh.ts` 发（渲染层 CSP 无 connect-src）：15s 超时、`Promise.allSettled` 并发、结果键 `accountKey(providerId,index)`；定时器必须 `.unref()`
 - `refreshAll` 才落 `usage-cache.json` 并广播 `usage:changed`；`refreshAccount`/`testAccount` 不落盘、不缓存、不广播
 - 账号页（P1b）：`usage/usageStore.ts` 是唯一 IPC/广播入口（模块级单订阅、hydrate 幂等），`AccountsView.tsx` + `AccountDrawer.tsx` 只读 store；分组/结果摘要/相对时间在零 import 的 `accountsViewModel.ts`（`tests/usage-accounts-view.mjs` 守门）。apiKey 只存在于抽屉 state 与 IPC 载荷，不写 store、不回显、不打印

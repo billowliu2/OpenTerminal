@@ -64,7 +64,7 @@
 ## 套餐工作区 P1a 数据面 / P1b 账号管理页 / P2 套餐计划页（2026-12-13，已落地，未发布）
 
 - 契约 `src/shared/usage.ts`：账号/指标/结果/设置 + sanitize 纯函数；账号公开形状只有 `hasKey`，apiKey 永不过 IPC
-- 主进程 `src/main/usage/`：`accountsStore.ts`（safeStorage、`plain:` 迁移、损坏文件 `.bak`）、`providers/`（19 家适配器 + registry，按 provider id 注册）、`refresh.ts`（`net.fetch`、15s 超时、`Promise.allSettled` 并发、`usage-cache.json`/`usage-settings.json`、定时器 `.unref()`）
+- 主进程 `src/main/usage/`：`accountsStore.ts`（safeStorage、`plain:` 迁移、损坏文件 `.bak`）、`providers/`（21 家适配器 + registry，按 provider id 注册；含自建网关 `newapi`/`sub2api`，账号可带 `baseUrl`/`userId`/`currency`，其中 NewAPI 支持 CNY/USD 币种覆盖）、`refresh.ts`（`net.fetch`、15s 超时、`Promise.allSettled` 并发、`usage-cache.json`/`usage-settings.json`、定时器 `.unref()`）
 - IPC：`USAGE_PROVIDERS/LIST/SAVE/DELETE/TEST/REFRESH/GET_STATE/SET_SETTINGS` + `USAGE_CHANGED` 广播完整 `UsageState`；渲染层不打包适配器
 - 语义边界：`refreshAll` 落缓存并广播；`refreshAccount` / `testAccount` 只读（不落盘、不缓存、不广播）
 - 账号页（P1b）：`usage/usageStore.ts` 统一 IPC 与模块级单订阅（hydrate 幂等），`AccountsView.tsx` + `AccountDrawer.tsx` 负责分组列表、增删改、启用开关、刷新间隔与测试连接；`accountsViewModel.ts` 是零 import 纯函数（分组/排序/resultKey/结果摘要/相对时间），由 `tests/usage-accounts-view.mjs` 直连守门。apiKey 只存在抽屉 state 与 IPC 载荷，不写 store、不打印、不回显
@@ -195,7 +195,7 @@ node tests/ssh-session-e2e.mjs
 node tests/sysinfo-e2e.mjs
 node tests/usage-contract.mjs          # 套餐契约 sanitize（账号输入/设置白名单/缓存结果）
 node tests/usage-accounts.mjs          # 套餐账号存储（公开-密文切分 / plain: 迁移 / .bak）
-node tests/usage-providers.mjs         # 19 家适配器解析 + volcengine 签名路径 + 四语言 tagline
+node tests/usage-providers.mjs         # 21 家适配器解析 + volcengine 签名路径 + 四语言 tagline
 node tests/usage-refresh.mjs           # 刷新并发/401/非 JSON/断连 + 缓存/广播/定时器边界
 node tests/usage-accounts-view.mjs     # 账号页视图模型（分组/resultKey/结果摘要/相对时间边界）
 node tests/usage-plans.mjs             # 套餐页视图模型（卡片提取/attention 边界/排序合并/倒计时与到期）

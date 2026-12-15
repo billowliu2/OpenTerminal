@@ -149,8 +149,14 @@ const api: AppApi = {
   usageList: () => ipcRenderer.invoke(Ipc.USAGE_LIST),
   usageSave: (input: UsageAccountInput) => ipcRenderer.invoke(Ipc.USAGE_SAVE, input),
   usageDelete: (id: string) => ipcRenderer.invoke(Ipc.USAGE_DELETE, id),
-  usageTest: (providerId: string, apiKey: string, regionId?: string) =>
-    ipcRenderer.invoke(Ipc.USAGE_TEST, providerId, apiKey, regionId),
+  usageTest: (
+    providerId: string,
+    apiKey: string,
+    regionId?: string,
+    baseUrl?: string,
+    userId?: string,
+    currency?: string
+  ) => ipcRenderer.invoke(Ipc.USAGE_TEST, providerId, apiKey, regionId, baseUrl, userId, currency),
   usageRefresh: () => ipcRenderer.invoke(Ipc.USAGE_REFRESH),
   usageGetState: () => ipcRenderer.invoke(Ipc.USAGE_GET_STATE),
   usageGetSnapshots: (accountKeys: string[], days: number | null) =>

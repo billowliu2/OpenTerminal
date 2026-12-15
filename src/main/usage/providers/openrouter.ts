@@ -5,6 +5,7 @@ export const openrouter: ProviderDef = {
   id: 'openrouter',
   name: 'OpenRouter',
   taglineKey: 'usage.providers.openrouter.tagline',
+  logo: 'openrouter-color',
   docsUrl: 'https://openrouter.ai/docs/api-reference/get-credits',
   keyUrl: 'https://openrouter.ai/settings/keys',
   buildRequest(key) {

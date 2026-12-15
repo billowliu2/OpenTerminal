@@ -35,6 +35,7 @@ export interface PlanProviderLike {
   id: string
   name: string
   taglineKey?: string
+  logo?: string
 }
 
 export interface PlanAccountLike {
@@ -97,6 +98,8 @@ export interface PlanCard {
   providerName: string
   /** Provider tagline i18n key, used as filler on a balance-only card. */
   taglineKey?: string
+  /** Brand mark slug (logos.tsx PROVIDER_ICONS); absent falls back to the letter tile. */
+  providerLogo?: string
   /** Trimmed user label, absent when the account has none. */
   label?: string
   /** 1-based position inside the provider, for the fallback account name. */
@@ -244,6 +247,9 @@ export function buildPlanCards(
       if (label.length > 0) card.label = label
       if (typeof provider.taglineKey === 'string' && provider.taglineKey.length > 0) {
         card.taglineKey = provider.taglineKey
+      }
+      if (typeof provider.logo === 'string' && provider.logo.length > 0) {
+        card.providerLogo = provider.logo
       }
       if (typeof result?.error === 'string' && result.error.trim().length > 0) {
         card.error = result.error.trim()
@@ -408,6 +414,8 @@ export function currencySymbol(code: string): string {
       return 'HK$'
     case 'TWD':
       return 'NT$'
+    case 'CREDITS':
+      return ''
     default:
       return `${trimmed} `
   }

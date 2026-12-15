@@ -205,165 +205,167 @@ export function AgentsView(): React.JSX.Element {
 
   return (
     <div className="usage-agents" data-agent-config={agent}>
-      {/* P6 LocalUsageCard：与本机 Agent 配置同属一个页面。 */}
-      <div className="usage-agents-local-slot" data-slot="local-usage">
-        <LocalUsageCard />
-      </div>
+      <div className="usage-agents-inner">
+        {/* P6 LocalUsageCard：与本机 Agent 配置同属一个页面。 */}
+        <div className="usage-agents-local-slot" data-slot="local-usage">
+          <LocalUsageCard />
+        </div>
 
-      <div className="usage-agents-header">
-        <div className="usage-agents-heading">
-          <h2 className="usage-agents-title">{t('usage.agents.title')}</h2>
-          <p className="usage-agents-desc">{t('usage.agents.desc')}</p>
-        </div>
-        <div className="usage-agents-header-actions">
-          <Segmented
-            value={agent}
-            onChange={(value) => setAgent(value as AgentId)}
-            options={AGENT_IDS.map((id) => ({ value: id, label: AGENT_LABELS[id] }))}
-          />
-          {bridgeAvailable && (
-            <Tooltip title={t('usage.agents.reload')}>
-              <Button
-                icon={<ReloadOutlined />}
-                loading={loading}
-                aria-label={t('usage.agents.reload')}
-                onClick={() => void reload(agent)}
-              />
-            </Tooltip>
-          )}
-        </div>
-      </div>
-
-      {desktopOnly ? (
-        <div className="usage-agents-empty">
-          <Empty
-            description={
-              <>
-                <div className="usage-agents-empty-title">{t('usage.agents.desktopOnlyTitle')}</div>
-                <div className="usage-agents-muted">{t('usage.agents.desktopOnlyDesc')}</div>
-              </>
-            }
-          />
-        </div>
-      ) : loading && !payload ? (
-        <div className="usage-agents-loading">
-          <Spin size="small" /> {t('usage.agents.loading')}
-        </div>
-      ) : payload && !payload.installed ? (
-        <div className="usage-agents-empty">
-          <div className="usage-agents-empty-title">
-            {t('usage.agents.notInstalled', { agent: AGENT_LABELS[agent] })}
+        <div className="usage-agents-header">
+          <div className="usage-agents-heading">
+            <h2 className="usage-agents-title">{t('usage.agents.title')}</h2>
+            <p className="usage-agents-desc">{t('usage.agents.desc')}</p>
           </div>
-          <div className="usage-agents-muted">{noteText(payload.note)}</div>
-          {payload.note?.startsWith('parse-error') && (
-            <p className="usage-agents-error-detail">{payload.note}</p>
-          )}
-          {payload.configPath && (
-            <p className="usage-agents-path-line">
-              <span className="usage-agents-field-label">{t('usage.agents.configPath')}</span>
-              <code className="usage-agents-mono">{payload.configPath}</code>
-            </p>
-          )}
-          {payload.candidates && payload.candidates.length > 0 && (
-            <div className="usage-agents-candidates">
-              <span className="usage-agents-field-label">{t('usage.agents.candidatesLabel')}</span>
-              <ul>
-                {payload.candidates.map((candidate) => (
-                  <li key={candidate} className="usage-agents-mono">
-                    {candidate}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <div className="usage-agents-header-actions">
+            <Segmented
+              value={agent}
+              onChange={(value) => setAgent(value as AgentId)}
+              options={AGENT_IDS.map((id) => ({ value: id, label: AGENT_LABELS[id] }))}
+            />
+            {bridgeAvailable && (
+              <Tooltip title={t('usage.agents.reload')}>
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={loading}
+                  aria-label={t('usage.agents.reload')}
+                  onClick={() => void reload(agent)}
+                />
+              </Tooltip>
+            )}
+          </div>
         </div>
-      ) : payload ? (
-        <div className="usage-agents-body">
-          <div className="usage-agents-meta">
-            <div className="usage-agents-path-line">
-              <span className="usage-agents-field-label">{t('usage.agents.configPath')}</span>
-              <code className="usage-agents-mono">{payload.configPath}</code>
+
+        {desktopOnly ? (
+          <div className="usage-agents-empty">
+            <Empty
+              description={
+                <>
+                  <div className="usage-agents-empty-title">{t('usage.agents.desktopOnlyTitle')}</div>
+                  <div className="usage-agents-muted">{t('usage.agents.desktopOnlyDesc')}</div>
+                </>
+              }
+            />
+          </div>
+        ) : loading && !payload ? (
+          <div className="usage-agents-loading">
+            <Spin size="small" /> {t('usage.agents.loading')}
+          </div>
+        ) : payload && !payload.installed ? (
+          <div className="usage-agents-empty">
+            <div className="usage-agents-empty-title">
+              {t('usage.agents.notInstalled', { agent: AGENT_LABELS[agent] })}
             </div>
-            <div className="usage-agents-globals" data-globals>
-              <span className="usage-agents-field-label">{t('usage.agents.globalsTitle')}</span>
-              {globals.length === 0 ? (
-                <span className="usage-agents-muted">{t('usage.agents.globalsEmpty')}</span>
+            <div className="usage-agents-muted">{noteText(payload.note)}</div>
+            {payload.note?.startsWith('parse-error') && (
+              <p className="usage-agents-error-detail">{payload.note}</p>
+            )}
+            {payload.configPath && (
+              <p className="usage-agents-path-line">
+                <span className="usage-agents-field-label">{t('usage.agents.configPath')}</span>
+                <code className="usage-agents-mono">{payload.configPath}</code>
+              </p>
+            )}
+            {payload.candidates && payload.candidates.length > 0 && (
+              <div className="usage-agents-candidates">
+                <span className="usage-agents-field-label">{t('usage.agents.candidatesLabel')}</span>
+                <ul>
+                  {payload.candidates.map((candidate) => (
+                    <li key={candidate} className="usage-agents-mono">
+                      {candidate}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ) : payload ? (
+          <div className="usage-agents-body">
+            <div className="usage-agents-meta">
+              <div className="usage-agents-path-line">
+                <span className="usage-agents-field-label">{t('usage.agents.configPath')}</span>
+                <code className="usage-agents-mono">{payload.configPath}</code>
+              </div>
+              <div className="usage-agents-globals" data-globals>
+                <span className="usage-agents-field-label">{t('usage.agents.globalsTitle')}</span>
+                {globals.length === 0 ? (
+                  <span className="usage-agents-muted">{t('usage.agents.globalsEmpty')}</span>
+                ) : (
+                  globals.map((entry) => (
+                    <span key={entry.key} className="usage-agents-global-chip">
+                      <span className="usage-agents-muted">{entry.label}</span>
+                      <span className="usage-agents-mono">{entry.value}</span>
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="usage-agents-toolbar">
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('usage.agents.searchPlaceholder')}
+                prefix={<SearchOutlined />}
+                allowClear
+                className="usage-agents-search"
+              />
+              <span className="usage-agents-count">
+                {t('usage.agents.providersSummary', {
+                  providers: payload.providers.length,
+                  models: totalModels
+                })}
+              </span>
+              <Button
+                type="primary"
+                data-action="add-provider"
+                icon={<PlusOutlined />}
+                onClick={() => setDrawer({ open: true, provider: undefined })}
+              >
+                {t('usage.agents.addProvider')}
+              </Button>
+            </div>
+
+            {!payload.cliAvailable && (
+              <Alert type="info" showIcon message={t('usage.agents.cliMissing')} />
+            )}
+
+            {notice && <p className="usage-agents-notice">{notice}</p>}
+            {actionError && <p className="usage-agents-danger">{actionError}</p>}
+
+            <div className="usage-agents-list">
+              {providers.length === 0 ? (
+                <p className="usage-agents-muted usage-agents-no-match">
+                  {t('usage.agents.noMatch')}
+                </p>
               ) : (
-                globals.map((entry) => (
-                  <span key={entry.key} className="usage-agents-global-chip">
-                    <span className="usage-agents-muted">{entry.label}</span>
-                    <span className="usage-agents-mono">{entry.value}</span>
-                  </span>
+                providers.map((provider) => (
+                  <AgentProviderCard
+                    key={provider.id}
+                    agent={agent}
+                    provider={provider}
+                    expanded={expanded.has(provider.id)}
+                    onToggle={() => toggle(provider.id)}
+                    onEdit={() => setDrawer({ open: true, provider })}
+                    onDelete={() => void removeProvider(provider)}
+                  />
                 ))
               )}
             </div>
           </div>
+        ) : (
+          actionError && <p className="usage-agents-danger">{actionError}</p>
+        )}
 
-          <div className="usage-agents-toolbar">
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('usage.agents.searchPlaceholder')}
-              prefix={<SearchOutlined />}
-              allowClear
-              className="usage-agents-search"
-            />
-            <span className="usage-agents-count">
-              {t('usage.agents.providersSummary', {
-                providers: payload.providers.length,
-                models: totalModels
-              })}
-            </span>
-            <Button
-              type="primary"
-              data-action="add-provider"
-              icon={<PlusOutlined />}
-              onClick={() => setDrawer({ open: true, provider: undefined })}
-            >
-              {t('usage.agents.addProvider')}
-            </Button>
-          </div>
-
-          {!payload.cliAvailable && (
-            <Alert type="info" showIcon message={t('usage.agents.cliMissing')} />
-          )}
-
-          {notice && <p className="usage-agents-notice">{notice}</p>}
-          {actionError && <p className="usage-agents-danger">{actionError}</p>}
-
-          <div className="usage-agents-list">
-            {providers.length === 0 ? (
-              <p className="usage-agents-muted usage-agents-no-match">
-                {t('usage.agents.noMatch')}
-              </p>
-            ) : (
-              providers.map((provider) => (
-                <AgentProviderCard
-                  key={provider.id}
-                  agent={agent}
-                  provider={provider}
-                  expanded={expanded.has(provider.id)}
-                  onToggle={() => toggle(provider.id)}
-                  onEdit={() => setDrawer({ open: true, provider })}
-                  onDelete={() => void removeProvider(provider)}
-                />
-              ))
-            )}
-          </div>
-        </div>
-      ) : (
-        actionError && <p className="usage-agents-danger">{actionError}</p>
-      )}
-
-      <AgentProviderDrawer
-        agent={agent}
-        open={drawer.open}
-        provider={drawer.provider}
-        protocols={protocols}
-        supportsEnabled={agent === 'mcode'}
-        onSave={handleSave}
-        onClose={() => setDrawer({ open: false, provider: undefined })}
-      />
+        <AgentProviderDrawer
+          agent={agent}
+          open={drawer.open}
+          provider={drawer.provider}
+          protocols={protocols}
+          supportsEnabled={agent === 'mcode'}
+          onSave={handleSave}
+          onClose={() => setDrawer({ open: false, provider: undefined })}
+        />
+      </div>
     </div>
   )
 }

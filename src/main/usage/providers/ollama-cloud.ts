@@ -47,6 +47,7 @@ export const ollamaCloud: ProviderDef = {
   id: 'ollama-cloud',
   name: 'Ollama Cloud',
   taglineKey: 'usage.providers.ollama-cloud.tagline',
+  logo: 'ollama-avatar',
   docsUrl: 'https://docs.ollama.com/cloud',
   keyUrl: 'https://ollama.com/settings/keys',
   buildRequest(key) {

@@ -756,111 +756,167 @@ export function TrendsView({ localTrend = EMPTY_LOCAL_TREND }: TrendsViewProps):
           </section>
         )}
 
-        {/* Main chart: aggregate stack or per-model split. */}
-        <section className="usage-trends-card">
-          <div className="usage-trends-card-head">
-            <h2 className="usage-trends-card-title">
-              {activeView === 'aggregate'
-                ? source.kind === 'scan'
-                  ? t('usage.trends.chartTrend')
-                  : t('usage.trends.chartConsumption')
-                : t('usage.trends.chartSplit')}
-            </h2>
-            <div className="usage-trends-card-tools">
-              {activeView === 'byModel' && (
-                <span className="usage-trends-card-meta">{t('usage.trends.chartSplitHint')}</span>
-              )}
-              {modelUiEnabled && (
-                <div
-                  className="usage-trends-seg"
-                  role="tablist"
-                  aria-label={t('usage.trends.viewAggregate')}
-                >
-                  {(
-                    [
-                      ['aggregate', t('usage.trends.viewAggregate')],
-                      ['byModel', t('usage.trends.viewByModel')]
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      role="tab"
-                      aria-selected={view === value}
-                      className={`usage-trends-seg-button${view === value ? ' is-active' : ''}`}
-                      onClick={() => setView(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="usage-trends-chart-body">
-            {snapshotEmpty ? (
-              <div className="usage-trends-empty">
-                <div className="usage-trends-empty-title">
-                  {t('usage.trends.emptyTitle')}
-                </div>
-                <p className="usage-trends-empty-note">{emptyReason}</p>
+        {/* Main chart and model comparison sit side by side on wide screens;
+            the comparison column scrolls internally when it outgrows the chart. */}
+        <div className={`usage-trends-duo${modelRows.length > 0 ? '' : ' is-solo'}`}>
+          <section className="usage-trends-card">
+            <div className="usage-trends-card-head">
+              <h2 className="usage-trends-card-title">
+                {activeView === 'aggregate'
+                  ? source.kind === 'scan'
+                    ? t('usage.trends.chartTrend')
+                    : t('usage.trends.chartConsumption')
+                  : t('usage.trends.chartSplit')}
+              </h2>
+              <div className="usage-trends-card-tools">
+                {activeView === 'byModel' && (
+                  <span className="usage-trends-card-meta">{t('usage.trends.chartSplitHint')}</span>
+                )}
+                {modelUiEnabled && (
+                  <div
+                    className="usage-trends-seg"
+                    role="tablist"
+                    aria-label={t('usage.trends.viewAggregate')}
+                  >
+                    {(
+                      [
+                        ['aggregate', t('usage.trends.viewAggregate')],
+                        ['byModel', t('usage.trends.viewByModel')]
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        aria-selected={view === value}
+                        className={`usage-trends-seg-button${view === value ? ' is-active' : ''}`}
+                        onClick={() => setView(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            ) : activeView === 'aggregate' ? (
-              buckets.length >= 1 && totals.tokens > 0 ? (
-                <StackedBarLineChart
-                  buckets={buckets}
-                  dropCache={mode === 'no-cache' || source.kind !== 'scan'}
-                  showOutput={source.kind === 'scan'}
-                  labels={{
-                    cacheRead: t('usage.trends.seriesCacheRead'),
-                    cacheWrite: t('usage.trends.seriesCacheWrite'),
-                    input:
-                      source.kind === 'scan'
-                        ? t('usage.trends.seriesInput')
-                        : t('usage.trends.seriesConsumption'),
-                    output: t('usage.trends.seriesOutput'),
-                    speed: t('usage.trends.seriesSpeed')
-                  }}
-                  ariaLabel={t('usage.trends.chartTrend')}
+            </div>
+
+            <div className="usage-trends-chart-body">
+              {snapshotEmpty ? (
+                <div className="usage-trends-empty">
+                  <div className="usage-trends-empty-title">
+                    {t('usage.trends.emptyTitle')}
+                  </div>
+                  <p className="usage-trends-empty-note">{emptyReason}</p>
+                </div>
+              ) : activeView === 'aggregate' ? (
+                buckets.length >= 1 && totals.tokens > 0 ? (
+                  <StackedBarLineChart
+                    buckets={buckets}
+                    dropCache={mode === 'no-cache' || source.kind !== 'scan'}
+                    showOutput={source.kind === 'scan'}
+                    labels={{
+                      cacheRead: t('usage.trends.seriesCacheRead'),
+                      cacheWrite: t('usage.trends.seriesCacheWrite'),
+                      input:
+                        source.kind === 'scan'
+                          ? t('usage.trends.seriesInput')
+                          : t('usage.trends.seriesConsumption'),
+                      output: t('usage.trends.seriesOutput'),
+                      speed: t('usage.trends.seriesSpeed')
+                    }}
+                    ariaLabel={t('usage.trends.chartTrend')}
+                    keyboardHint={t('usage.trends.keyboardHint')}
+                    partialSuffix={t('usage.trends.partialBucketShort')}
+                  />
+                ) : (
+                  <p className="usage-trends-empty-note">
+                    {rangeEmpty ? t('usage.trends.emptyRange') : t('usage.trends.gathering')}
+                  </p>
+                )
+              ) : splitSeries.length > 0 ? (
+                <MultiSeriesChart
+                  labels={windowed.map((d) => d.label)}
+                  series={splitSeries}
+                  valueLabel={t('usage.trends.seriesOutput')}
+                  onToggleSeries={toggleModel}
+                  ariaLabel={t('usage.trends.chartSplit')}
                   keyboardHint={t('usage.trends.keyboardHint')}
-                  partialSuffix={t('usage.trends.partialBucketShort')}
+                  missingLabel={t('usage.trends.unavailable')}
                 />
               ) : (
                 <p className="usage-trends-empty-note">
                   {rangeEmpty ? t('usage.trends.emptyRange') : t('usage.trends.gathering')}
                 </p>
-              )
-            ) : splitSeries.length > 0 ? (
-              <MultiSeriesChart
-                labels={windowed.map((d) => d.label)}
-                series={splitSeries}
-                valueLabel={t('usage.trends.seriesOutput')}
-                onToggleSeries={toggleModel}
-                ariaLabel={t('usage.trends.chartSplit')}
-                keyboardHint={t('usage.trends.keyboardHint')}
-                missingLabel={t('usage.trends.unavailable')}
-              />
-            ) : (
-              <p className="usage-trends-empty-note">
-                {rangeEmpty ? t('usage.trends.emptyRange') : t('usage.trends.gathering')}
+              )}
+            </div>
+
+            {chartNote !== '' && <p className="usage-trends-note">{chartNote}</p>}
+            {activeView === 'byModel' && split.truncated && (
+              <p className="usage-trends-note">
+                {t('usage.trends.chartSplitTruncated', {
+                  n: SPLIT_SERIES_LIMIT,
+                  filtered: isFiltered ? t('usage.trends.chartSplitTruncatedFiltered') : ''
+                })}
               </p>
             )}
-          </div>
+            {lastBucketPartial && (
+              <p className="usage-trends-note">{t('usage.trends.partialBucketNote')}</p>
+            )}
+          </section>
 
-          {chartNote !== '' && <p className="usage-trends-note">{chartNote}</p>}
-          {activeView === 'byModel' && split.truncated && (
-            <p className="usage-trends-note">
-              {t('usage.trends.chartSplitTruncated', {
-                n: SPLIT_SERIES_LIMIT,
-                filtered: isFiltered ? t('usage.trends.chartSplitTruncatedFiltered') : ''
-              })}
-            </p>
+          {modelRows.length > 0 && (
+            <div className="usage-trends-scroll-slot">
+              <section className="usage-trends-card">
+                <div className="usage-trends-card-head">
+                  <h2 className="usage-trends-card-title">{t('usage.trends.chartCompare')}</h2>
+                  <div className="usage-trends-card-tools">
+                    <div
+                      className="usage-trends-seg"
+                      role="tablist"
+                      aria-label={t('usage.trends.chartCompare')}
+                    >
+                      {(
+                        [
+                          ['tokens', t('usage.trends.kpiTokens')],
+                          ['calls', t('usage.trends.seriesCalls')]
+                        ] as const
+                      ).map(([metric, label]) => (
+                        <button
+                          key={metric}
+                          type="button"
+                          role="tab"
+                          aria-selected={compareMetric === metric}
+                          className={`usage-trends-seg-button${compareMetric === metric ? ' is-active' : ''}`}
+                          onClick={() => setCompareMetric(metric)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="usage-trends-card-meta">{t('usage.trends.chartCompareHint')}</span>
+                  </div>
+                </div>
+                <div className="usage-trends-chart-body">
+                  <ModelCompareChart
+                    rows={rankedRows(modelRows, compareMetric)}
+                    barMetric={compareMetric}
+                    labels={{
+                      tokens: t('usage.trends.kpiTokens'),
+                      calls: t('usage.trends.seriesCalls'),
+                      speed: t('usage.trends.seriesSpeed'),
+                      estimated: t('usage.trends.estimated'),
+                      model: t('usage.trends.modelColumn'),
+                      unavailable: t('usage.trends.unavailable')
+                    }}
+                    selected={activePicked}
+                    onToggleModel={toggleModel}
+                    ariaLabel={t('usage.trends.chartCompare')}
+                  />
+                </div>
+              </section>
+            </div>
           )}
-          {lastBucketPartial && (
-            <p className="usage-trends-note">{t('usage.trends.partialBucketNote')}</p>
-          )}
-        </section>
+        </div>
 
         {/* Snapshot-only series: balance per currency and window percent. */}
         {snapshotUiEnabled && balanceView.some((series) => series.points.some((p) => p.value != null)) && (
@@ -939,58 +995,6 @@ export function TrendsView({ localTrend = EMPTY_LOCAL_TREND }: TrendsViewProps):
                 ariaLabel={t('usage.trends.chartCredits')}
                 keyboardHint={t('usage.trends.keyboardHint')}
                 missingLabel={t('usage.trends.unavailable')}
-              />
-            </div>
-          </section>
-        )}
-
-        {/* Model comparison (scan only). */}
-        {modelRows.length > 0 && (
-          <section className="usage-trends-card">
-            <div className="usage-trends-card-head">
-              <h2 className="usage-trends-card-title">{t('usage.trends.chartCompare')}</h2>
-              <div className="usage-trends-card-tools">
-                <div
-                  className="usage-trends-seg"
-                  role="tablist"
-                  aria-label={t('usage.trends.chartCompare')}
-                >
-                  {(
-                    [
-                      ['tokens', t('usage.trends.kpiTokens')],
-                      ['calls', t('usage.trends.seriesCalls')]
-                    ] as const
-                  ).map(([metric, label]) => (
-                    <button
-                      key={metric}
-                      type="button"
-                      role="tab"
-                      aria-selected={compareMetric === metric}
-                      className={`usage-trends-seg-button${compareMetric === metric ? ' is-active' : ''}`}
-                      onClick={() => setCompareMetric(metric)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <span className="usage-trends-card-meta">{t('usage.trends.chartCompareHint')}</span>
-              </div>
-            </div>
-            <div className="usage-trends-chart-body">
-              <ModelCompareChart
-                rows={rankedRows(modelRows, compareMetric)}
-                barMetric={compareMetric}
-                labels={{
-                  tokens: t('usage.trends.kpiTokens'),
-                  calls: t('usage.trends.seriesCalls'),
-                  speed: t('usage.trends.seriesSpeed'),
-                  estimated: t('usage.trends.estimated'),
-                  model: t('usage.trends.modelColumn'),
-                  unavailable: t('usage.trends.unavailable')
-                }}
-                selected={activePicked}
-                onToggleModel={toggleModel}
-                ariaLabel={t('usage.trends.chartCompare')}
               />
             </div>
           </section>

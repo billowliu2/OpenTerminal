@@ -14,6 +14,7 @@ import {
   type PlanExpiry,
   type PlanWindow
 } from './plansViewModel'
+import { ProviderMark } from './logos'
 
 interface PlanCardProps {
   card: PlanCard
@@ -26,11 +27,6 @@ interface PlanCardProps {
   canMoveUp: boolean
   canMoveDown: boolean
   onMove: (delta: -1 | 1) => void
-}
-
-function initialOf(name: string): string {
-  const trimmed = name.trim()
-  return trimmed.length > 0 ? trimmed[0].toUpperCase() : '?'
 }
 
 function countdownText(countdown: PlanCountdown): string {
@@ -142,7 +138,9 @@ function PlanBalanceBlock({
   return (
     <div className={`usage-plan-balance${centered ? ' is-centered' : ''}`}>
       <div className="usage-plan-row-label">
-        {t('usage.provider.balanceLabel', { currency: balance.currency })}
+        {t('usage.provider.balanceLabel', {
+          currency: balance.currency === 'credits' ? t('usage.provider.creditsUnit') : balance.currency
+        })}
       </div>
       <div className="usage-plan-balance-amount">
         {`${currencySymbol(balance.currency)}${formatAmount(balance.amount)}`}
@@ -201,9 +199,12 @@ export function PlanCardView({
   return (
     <article className="usage-plan-card">
       <header className="usage-plan-card-head">
-        <span className="usage-avatar usage-plan-avatar" aria-hidden>
-          {initialOf(card.accountName)}
-        </span>
+        <ProviderMark
+          slug={card.providerLogo}
+          name={card.providerName}
+          size={30}
+          className="usage-plan-avatar"
+        />
         <div className="usage-plan-identity">
           <div className="usage-plan-account" title={card.accountName}>
             {card.accountName}

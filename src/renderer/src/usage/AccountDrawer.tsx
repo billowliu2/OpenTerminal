@@ -2,8 +2,14 @@ import { useEffect, useState } from 'react'
 import { Alert, App, Button, Drawer, Input, Select, Switch, Tooltip } from 'antd'
 
 import { t } from '@shared/i18n'
-import type { UsageAccount, UsageProviderMeta, UsageResult } from '@shared/usage'
+import type {
+  UsageAccount,
+  UsageCurrencyOverride,
+  UsageProviderMeta,
+  UsageResult
+} from '@shared/usage'
 import { formatResultSummary, type MetricSummary } from './accountsViewModel'
+import { ProviderMark } from './logos'
 import { useUsageStore } from './usageStore'
 
 interface AccountDrawerProps {
@@ -20,6 +26,12 @@ interface FormFields {
   providerId: string
   label: string
   regionId: string
+  /** Self-hosted gateway root; only meaningful when the provider requires it. */
+  baseUrl: string
+  /** Gateway user id (NewAPI's New-Api-User header); not a secret. */
+  userId: string
+  /** '' = follow the site currency; only NewAPI/OneAPI shows this select. */
+  currency: '' | UsageCurrencyOverride
   enabled: boolean
   apiKey: string
 }
@@ -28,6 +40,9 @@ const EMPTY_FIELDS: FormFields = {
   providerId: '',
   label: '',
   regionId: '',
+  baseUrl: '',
+  userId: '',
+  currency: '',
   enabled: true,
   apiKey: ''
 }
@@ -38,16 +53,14 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
-function initialOf(name: string): string {
-  const trimmed = name.trim()
-  return trimmed.length > 0 ? trimmed[0].toUpperCase() : '?'
-}
-
 function sameFields(a: FormFields, b: FormFields): boolean {
   return (
     a.providerId === b.providerId &&
     a.label === b.label &&
     a.regionId === b.regionId &&
+    a.baseUrl === b.baseUrl &&
+    a.userId === b.userId &&
+    a.currency === b.currency &&
     a.enabled === b.enabled &&
     a.apiKey === b.apiKey
   )
@@ -93,6 +106,10 @@ export function AccountDrawer({
       // Editing keeps the stored (possibly empty) region; creating defaults to
       // the provider's first region.
       regionId: account ? (account.regionId ?? '') : (provider?.regions?.[0]?.id ?? ''),
+      // Public (non-secret) gateway fields are echoed back when editing.
+      baseUrl: account?.baseUrl ?? '',
+      userId: account?.userId ?? '',
+      currency: account?.currency ?? '',
       enabled: account?.enabled ?? true,
       apiKey: ''
     }
@@ -121,6 +138,13 @@ export function AccountDrawer({
 
   const provider = providers.find((item) => item.id === fields.providerId)
   const regions = provider?.regions ?? []
+  const requiresBaseUrl = provider?.requiresBaseUrl === true
+  const requiresUserId = provider?.requiresUserId === true
+  const supportsCurrencyOverride = provider?.supportsCurrencyOverride === true
+  const currency: '' | UsageCurrencyOverride =
+    supportsCurrencyOverride && (fields.currency === 'CNY' || fields.currency === 'USD')
+      ? fields.currency
+      : ''
   const dirty = !sameFields(fields, initial)
 
   const requestClose = (): void => {
@@ -144,7 +168,11 @@ export function AccountDrawer({
     setFields((prev) => ({
       ...prev,
       providerId,
-      regionId: next?.regions?.[0]?.id ?? ''
+      regionId: next?.regions?.[0]?.id ?? '',
+      // Gateway fields belong to the previous provider; never carry them over.
+      baseUrl: '',
+      userId: '',
+      currency: ''
     }))
     setSaveError('')
     setTestError('')
@@ -152,10 +180,33 @@ export function AccountDrawer({
   }
 
   const apiKey = fields.apiKey.trim()
-  const canTest = apiKey.length > 0 && fields.providerId.length > 0 && !testing && !saving
+  const baseUrl = fields.baseUrl.trim()
+  const userId = fields.userId.trim()
+  const canTest =
+    apiKey.length > 0 &&
+    fields.providerId.length > 0 &&
+    (!requiresBaseUrl || baseUrl.length > 0) &&
+    (!requiresUserId || userId.length > 0) &&
+    !testing &&
+    !saving
+  const testBlockedHint = !canTest
+    ? apiKey.length === 0
+      ? t('usage.drawer.testNeedKey')
+      : requiresBaseUrl && baseUrl.length === 0
+        ? t('usage.drawer.baseUrlRequired')
+        : requiresUserId && userId.length === 0
+          ? t('usage.drawer.userIdRequired')
+          : undefined
+    : undefined
 
   const handleTest = async (): Promise<void> => {
-    if (!canTest) return
+    if (!canTest) {
+      if (fields.providerId.length > 0 && apiKey.length > 0) {
+        if (requiresBaseUrl && baseUrl.length === 0) setTestError(t('usage.drawer.baseUrlRequired'))
+        else if (requiresUserId && userId.length === 0) setTestError(t('usage.drawer.userIdRequired'))
+      }
+      return
+    }
     setTesting(true)
     setTestError('')
     setTestResult(null)
@@ -163,7 +214,10 @@ export function AccountDrawer({
       const result = await window.api.usageTest(
         fields.providerId,
         apiKey,
-        fields.regionId.length > 0 ? fields.regionId : undefined
+        fields.regionId.length > 0 ? fields.regionId : undefined,
+        requiresBaseUrl ? baseUrl : undefined,
+        requiresUserId ? userId : undefined,
+        currency.length > 0 ? currency : undefined
       )
       setTestResult(result)
     } catch (error) {
@@ -178,6 +232,14 @@ export function AccountDrawer({
       setSaveError(t('usage.drawer.providerRequired'))
       return
     }
+    if (requiresBaseUrl && baseUrl.length === 0) {
+      setSaveError(t('usage.drawer.baseUrlRequired'))
+      return
+    }
+    if (requiresUserId && userId.length === 0) {
+      setSaveError(t('usage.drawer.userIdRequired'))
+      return
+    }
     setSaving(true)
     setSaveError('')
     try {
@@ -187,6 +249,9 @@ export function AccountDrawer({
         enabled: fields.enabled,
         ...(fields.label.trim().length > 0 ? { label: fields.label.trim() } : {}),
         ...(regions.length > 0 && fields.regionId.length > 0 ? { regionId: fields.regionId } : {}),
+        ...(requiresBaseUrl && baseUrl.length > 0 ? { baseUrl } : {}),
+        ...(requiresUserId && userId.length > 0 ? { userId } : {}),
+        ...(currency !== '' ? { currency } : {}),
         ...(apiKey.length > 0 ? { apiKey } : {})
       })
       message.success(t('usage.drawer.saved'))
@@ -238,9 +303,11 @@ export function AccountDrawer({
           <label className="usage-drawer-label">{t('usage.drawer.provider')}</label>
           {editing ? (
             <div className="usage-drawer-provider">
-              <span className="usage-avatar" aria-hidden>
-                {initialOf(provider?.name ?? account?.providerId ?? '')}
-              </span>
+              <ProviderMark
+                slug={provider?.logo}
+                name={provider?.name ?? account?.providerId ?? ''}
+                size={26}
+              />
               <span>{provider?.name ?? account?.providerId}</span>
             </div>
           ) : (
@@ -286,6 +353,70 @@ export function AccountDrawer({
           </div>
         )}
 
+        {requiresBaseUrl && (
+          <div className="usage-drawer-field">
+            <label className="usage-drawer-label">{t('usage.drawer.baseUrl')}</label>
+            <Input
+              className="usage-drawer-control"
+              value={fields.baseUrl}
+              maxLength={200}
+              autoComplete="off"
+              placeholder={t('usage.drawer.baseUrlPlaceholder')}
+              onChange={(event) => {
+                const value = event.target.value
+                setFields((prev) => ({ ...prev, baseUrl: value }))
+                setTestResult(null)
+                setTestError('')
+                setSaveError('')
+              }}
+            />
+            <div className="usage-drawer-hint">{t('usage.drawer.baseUrlHint')}</div>
+          </div>
+        )}
+
+        {requiresUserId && (
+          <div className="usage-drawer-field">
+            <label className="usage-drawer-label">{t('usage.drawer.userId')}</label>
+            <Input
+              className="usage-drawer-control"
+              value={fields.userId}
+              maxLength={120}
+              autoComplete="off"
+              placeholder={t('usage.drawer.userIdPlaceholder')}
+              onChange={(event) => {
+                const value = event.target.value
+                setFields((prev) => ({ ...prev, userId: value }))
+                setTestResult(null)
+                setTestError('')
+                setSaveError('')
+              }}
+            />
+            <div className="usage-drawer-hint">{t('usage.drawer.userIdHint')}</div>
+          </div>
+        )}
+
+        {supportsCurrencyOverride && (
+          <div className="usage-drawer-field">
+            <label className="usage-drawer-label">{t('usage.drawer.currency')}</label>
+            <Select
+              className="usage-drawer-control"
+              value={fields.currency}
+              onChange={(value: '' | UsageCurrencyOverride) => {
+                setFields((prev) => ({ ...prev, currency: value }))
+                setTestResult(null)
+                setTestError('')
+                setSaveError('')
+              }}
+              options={[
+                { value: '', label: t('usage.drawer.currencyAuto') },
+                { value: 'CNY', label: t('usage.drawer.currencyCny') },
+                { value: 'USD', label: t('usage.drawer.currencyUsd') }
+              ]}
+            />
+            <div className="usage-drawer-hint">{t('usage.drawer.currencyHint')}</div>
+          </div>
+        )}
+
         <div className="usage-drawer-switch-row">
           <span className="usage-drawer-label">{t('usage.drawer.enabled')}</span>
           <Switch
@@ -313,7 +444,7 @@ export function AccountDrawer({
                 setSaveError('')
               }}
             />
-            <Tooltip title={canTest ? undefined : t('usage.drawer.testNeedKey')}>
+            <Tooltip title={testBlockedHint}>
               <span>
                 <Button disabled={!canTest} loading={testing} onClick={() => void handleTest()}>
                   {t('usage.drawer.test')}

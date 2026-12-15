@@ -37,6 +37,7 @@ export const copilot: ProviderDef = {
   id: 'copilot',
   name: 'GitHub Copilot',
   taglineKey: 'usage.providers.copilot.tagline',
+  logo: 'copilot-color',
   docsUrl: 'https://docs.github.com/copilot/managing-copilot/monitoring-usage-and-entitlements',
   keyUrl: 'https://github.com/settings/copilot',
   buildRequest(key) {

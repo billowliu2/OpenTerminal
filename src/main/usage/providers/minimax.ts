@@ -254,6 +254,7 @@ function minimaxDef(site: MiniMaxSite): ProviderDef {
     id: site.id,
     name: site.name,
     taglineKey: `usage.providers.${site.id}.tagline`,
+    logo: 'MiniMax-color',
     docsUrl: site.docsUrl,
     keyUrl: site.keyUrl,
     buildRequest(key) {

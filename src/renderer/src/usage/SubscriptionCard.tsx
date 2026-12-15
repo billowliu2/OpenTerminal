@@ -23,6 +23,7 @@ import {
   type SubscriptionWindowLike
 } from './subscriptionsViewModel'
 import type { SubscriptionFailure } from './subscriptionsStore'
+import { SubscriptionMark } from './logos'
 
 interface SubscriptionCardProps {
   cardKey: string
@@ -47,11 +48,6 @@ interface SubscriptionCardProps {
   onProbe: () => void
   /** Opens the manage drawer scrolled to this card's credential block. */
   onConfigure: () => void
-}
-
-function initialOf(name: string): string {
-  const trimmed = name.trim()
-  return trimmed.length > 0 ? trimmed[0].toUpperCase() : '?'
 }
 
 // `locale` is already a BCP 47 tag (PlansView maps the app language once).
@@ -237,9 +233,12 @@ export function SubscriptionCardView({
   return (
     <article className="usage-subscription-card">
       <header className="usage-subscription-card-head">
-        <span className="usage-avatar usage-subscription-avatar" aria-hidden>
-          {initialOf(name)}
-        </span>
+        <SubscriptionMark
+          cardKey={cardKey}
+          name={name}
+          size={30}
+          className="usage-subscription-avatar"
+        />
         <div className="usage-subscription-identity">
           <div className="usage-subscription-name" title={name}>
             {name}
@@ -309,7 +308,7 @@ export function SubscriptionCardView({
 
       {!available && (
         <div className="usage-subscription-unavailable">
-          <p className={`usage-subscription-note${missingCredential ? ' is-warning' : ' is-error'}`}>
+          <p className={`usage-subscription-note${missingCredential ? ' is-warning' : ' is-muted'}`}>
             {missingCredential
               ? t('usage.subscriptions.page.credentialNeeded')
               : t('usage.subscriptions.page.lastProbeFailed', { reason: t(reason.key, reason.vars) })}

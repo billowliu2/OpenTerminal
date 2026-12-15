@@ -64,6 +64,7 @@ export const cursor: ProviderDef = {
   id: 'cursor',
   name: 'Cursor',
   taglineKey: 'usage.providers.cursor.tagline',
+  logo: 'cursor-color',
   docsUrl: 'https://cursor.com/dashboard?tab=usage',
   keyUrl: 'https://cursor.com/dashboard?tab=usage',
   // 需要派生头与本地化错误路径，请求在 parseResponse 内发出

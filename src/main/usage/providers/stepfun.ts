@@ -5,6 +5,7 @@ export const stepfun: ProviderDef = {
   id: 'stepfun',
   name: 'StepFun',
   taglineKey: 'usage.providers.stepfun.tagline',
+  logo: 'stepfun-avatar',
   docsUrl: 'https://platform.stepfun.com/docs/overview/quickstart',
   keyUrl: 'https://platform.stepfun.com/api-key',
   buildRequest(key) {

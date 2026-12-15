@@ -9,6 +9,9 @@
  *   - the public/secret split: no `apiKey` and no `apiKey_enc` value ever
  *     leaves through listAccounts/saveAccount, and an omitted/empty apiKey on
  *     update keeps the stored key;
+ *   - gateway fields: baseUrl/userId are trimmed, persisted, and an omitted
+ *     field is removed on update (no stale value on disk); currency override
+ *     accepts only CNY/USD and clears the same way;
  *   - `plain:` migration: with a packaged build AND a working keychain the
  *     record is rewritten as ciphertext on load; without one it stays readable
  *     (and the process warns once);
@@ -66,6 +69,7 @@ ok(created.regionId === 'cn', 'regionId round-trips')
 ok(created.enabled === true, 'enabled defaults to true')
 ok(created.hasKey === true, 'hasKey reflects the stored secret')
 ok(!('apiKey' in created) && !('apiKey_enc' in created) && !('createdAt' in created), 'public shape carries no key/ciphertext/createdAt')
+ok(!('baseUrl' in created) && !('userId' in created), 'a provider without gateway fields carries no baseUrl/userId key')
 
 const persisted = raw().find((a) => a.id === created.id)
 ok(persisted.apiKey_enc.startsWith('plain:'), 'no keychain -> safeStorage fallback marker is used')
@@ -99,6 +103,70 @@ ok(store.listAccounts().length === 1, 'deleteAccount removes the record')
 ok(!raw().some((a) => a.id === second.id), 'deleted record is gone from disk')
 store.deleteAccount('does-not-exist')
 ok(store.listAccounts().length === 1, 'deleting an unknown id is a no-op')
+
+// ---- 4b. gateway fields (baseUrl / userId) -------------------------------------
+const gateway = store.saveAccount({
+  id: '',
+  providerId: 'newapi',
+  label: 'gateway',
+  baseUrl: '  https://relay.example.com/v1  ',
+  userId: ' 42 ',
+  currency: 'CNY',
+  apiKey: 'access-token'
+})
+ok(
+  gateway.baseUrl === 'https://relay.example.com/v1' &&
+    gateway.userId === '42' &&
+    gateway.currency === 'CNY',
+  'baseUrl/userId/currency are trimmed and returned by the public shape'
+)
+const storedGateway = raw().find((a) => a.id === gateway.id)
+ok(
+  storedGateway.baseUrl === 'https://relay.example.com/v1' &&
+    storedGateway.userId === '42' &&
+    storedGateway.currency === 'CNY',
+  'baseUrl/userId/currency are persisted next to the account'
+)
+const switchedGateway = store.saveAccount({
+  id: gateway.id,
+  providerId: 'newapi',
+  label: 'gateway',
+  baseUrl: 'https://relay.example.com/v1',
+  userId: '42',
+  currency: 'USD'
+})
+ok(switchedGateway.currency === 'USD', 'currency override updates to another valid value')
+const invalidGateway = store.saveAccount({
+  id: gateway.id,
+  providerId: 'newapi',
+  label: 'gateway',
+  baseUrl: 'https://relay.example.com/v1',
+  userId: '42',
+  currency: 'EUR'
+})
+ok(!('currency' in invalidGateway), 'an invalid currency override is dropped on save')
+ok(!('currency' in raw().find((a) => a.id === gateway.id)), 'the invalid currency leaves no stale value on disk')
+const usdGateway = store.saveAccount({
+  id: gateway.id,
+  providerId: 'newapi',
+  label: 'gateway',
+  baseUrl: 'https://relay.example.com/v1',
+  userId: '42',
+  currency: 'USD'
+})
+ok(usdGateway.currency === 'USD', 'a valid currency override is stored again')
+const clearedGateway = store.saveAccount({ id: gateway.id, providerId: 'newapi', label: 'gateway' })
+ok(
+  !('baseUrl' in clearedGateway) && !('userId' in clearedGateway) && !('currency' in clearedGateway),
+  'omitting baseUrl/userId/currency clears them from the public shape'
+)
+ok(
+  !('baseUrl' in raw().find((a) => a.id === gateway.id)) &&
+    !('userId' in raw().find((a) => a.id === gateway.id)) &&
+    !('currency' in raw().find((a) => a.id === gateway.id)),
+  'the cleared fields leave no stale value on disk'
+)
+store.deleteAccount(gateway.id)
 
 // ---- 5. plain: migration ------------------------------------------------------
 const writePlain = (id, secret) => {

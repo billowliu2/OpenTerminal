@@ -421,8 +421,17 @@ export function registerIpc(): void {
   ipcMain.handle(Ipc.USAGE_DELETE, (_event, id: string) => {
     usageService.deleteAccount(id)
   })
-  ipcMain.handle(Ipc.USAGE_TEST, (_event, providerId: string, apiKey: string, regionId?: string) =>
-    usageService.testAccount(providerId, apiKey, regionId)
+  ipcMain.handle(
+    Ipc.USAGE_TEST,
+    (
+      _event,
+      providerId: string,
+      apiKey: string,
+      regionId?: string,
+      baseUrl?: string,
+      userId?: string,
+      currency?: string
+    ) => usageService.testAccount(providerId, apiKey, regionId, baseUrl, userId, currency)
   )
   ipcMain.handle(Ipc.USAGE_REFRESH, () => usageService.refreshAll())
   ipcMain.handle(Ipc.USAGE_GET_STATE, () => usageService.getState())

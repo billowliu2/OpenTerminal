@@ -70,6 +70,7 @@ export const commandcode: ProviderDef = {
   id: 'commandcode',
   name: 'Command Code GOAT',
   taglineKey: 'usage.providers.commandcode.tagline',
+  logo: 'commandcode-avatar',
   docsUrl: 'https://commandcode.ai/docs',
   keyUrl: 'https://commandcode.ai/settings/keys',
   buildRequest() {

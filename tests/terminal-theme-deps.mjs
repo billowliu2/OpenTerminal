@@ -11,6 +11,11 @@
  * background-opacity slider re-assigned `options.theme` on every open pane
  * and burned a texture atlas per assignment.
  *
+ * `bgActive` is the one extra dependency: whether the configured wallpaper
+ * actually loaded. It flips only when the image path changes or its load
+ * settles — never on a slider tick — and a path that cannot be loaded must
+ * not drive the transparent surface or the wallpaper contrast floor.
+ *
  * This is a structural test: the dependency array is the contract, and it is
  * the part a refactor is most likely to widen again.
  *
@@ -39,8 +44,8 @@ console.log('[theme effect dependencies]')
   ok(themeEffect !== undefined, 'the theme effect exists')
   if (themeEffect) {
     ok(
-      themeEffect.deps.trim() === 'themeOpts',
-      `the theme effect depends on EXACTLY themeOpts (deps: ${JSON.stringify(themeEffect.deps.trim())})`
+      themeEffect.deps.trim() === 'themeOpts, bgActive',
+      `the theme effect depends on EXACTLY themeOpts + bgActive (deps: ${JSON.stringify(themeEffect.deps.trim())})`
     )
     ok(
       !/minimumContrastRatio/.test(themeEffect.body),
@@ -55,8 +60,8 @@ console.log('[contrast floor has its own effect]')
   ok(contrastEffect !== undefined, 'the contrast floor is assigned in an effect')
   if (contrastEffect) {
     ok(
-      contrastEffect.deps.trim() === 'contrastOpts',
-      `the contrast effect depends on EXACTLY contrastOpts (deps: ${JSON.stringify(contrastEffect.deps.trim())})`
+      contrastEffect.deps.trim() === 'contrastOpts, bgActive',
+      `the contrast effect depends on EXACTLY contrastOpts + bgActive (deps: ${JSON.stringify(contrastEffect.deps.trim())})`
     )
     ok(
       !contrastEffect.body.includes('term.options.theme'),

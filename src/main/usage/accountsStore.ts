@@ -24,6 +24,10 @@ interface StoredUsageAccount {
   providerId: string
   label?: string
   regionId?: string
+  /** 自建网关的站点根地址；缺省时不写该键（与公开形状一致） */
+  baseUrl?: string
+  userId?: string
+  currency?: UsageAccount['currency']
   enabled: boolean
   createdAt: number
   apiKey_enc?: string
@@ -61,6 +65,9 @@ function toPublic(stored: StoredUsageAccount): UsageAccount {
     providerId: stored.providerId,
     label: stored.label,
     regionId: stored.regionId,
+    ...(stored.baseUrl !== undefined ? { baseUrl: stored.baseUrl } : {}),
+    ...(stored.userId !== undefined ? { userId: stored.userId } : {}),
+    ...(stored.currency !== undefined ? { currency: stored.currency } : {}),
     enabled: stored.enabled,
     hasKey: typeof stored.apiKey_enc === 'string' && stored.apiKey_enc.length > 0
   }
@@ -173,6 +180,14 @@ export class UsageAccountsStore {
       stored.providerId = input.providerId
       stored.label = input.label
       stored.regionId = input.regionId
+      // 省略 = 用户清空了该字段（sanitizer 已把空串折成 undefined），
+      // 与 regionId 的效果一致：键不落盘，而不是留一个空串。
+      if (input.baseUrl !== undefined) stored.baseUrl = input.baseUrl
+      else delete stored.baseUrl
+      if (input.userId !== undefined) stored.userId = input.userId
+      else delete stored.userId
+      if (input.currency !== undefined) stored.currency = input.currency
+      else delete stored.currency
       stored.enabled = input.enabled
     } else {
       stored = {
@@ -180,6 +195,9 @@ export class UsageAccountsStore {
         providerId: input.providerId,
         label: input.label,
         regionId: input.regionId,
+        ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+        ...(input.userId !== undefined ? { userId: input.userId } : {}),
+        ...(input.currency !== undefined ? { currency: input.currency } : {}),
         enabled: input.enabled,
         createdAt: Date.now()
       }

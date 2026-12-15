@@ -29,6 +29,7 @@ function kimiDef(site: 'cn' | 'intl'): ProviderDef {
     id,
     name: intl ? 'Kimi / Moonshot Intl' : 'Kimi / Moonshot',
     taglineKey: `usage.providers.${taglineId}.tagline`,
+    logo: 'kimi-color',
     // 两个站点共用一个控制台：platform.moonshot.cn 会跳到这里
     docsUrl: 'https://platform.kimi.com/docs/api/balance',
     keyUrl: 'https://platform.kimi.com/console/api-keys',

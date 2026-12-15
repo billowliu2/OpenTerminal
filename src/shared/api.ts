@@ -185,7 +185,14 @@ export interface AppApi {
   usageSave(input: UsageAccountInput): Promise<UsageAccount>
   usageDelete(id: string): Promise<void>
   /** test an unsaved credential; never persists, caches or broadcasts */
-  usageTest(providerId: string, apiKey: string, regionId?: string): Promise<UsageResult>
+  usageTest(
+    providerId: string,
+    apiKey: string,
+    regionId?: string,
+    baseUrl?: string,
+    userId?: string,
+    currency?: string
+  ): Promise<UsageResult>
   /** refresh every enabled account; resolves with the full result map */
   usageRefresh(): Promise<Record<string, UsageResult>>
   usageGetState(): Promise<UsageState>

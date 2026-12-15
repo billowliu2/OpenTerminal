@@ -205,6 +205,7 @@ export const volcengine: ProviderDef = {
   id: 'volcengine',
   name: 'Volcengine Ark',
   taglineKey: 'usage.providers.volcengine.tagline',
+  logo: 'volcengine-ark',
   regions: [{ id: 'cn-beijing', label: 'cn-beijing', baseUrl: 'https://ark.cn-beijing.volcengineapi.com' }],
   docsUrl: 'https://www.volcengine.com/docs/82379/1540833',
   keyUrl: 'https://console.volcengine.com/iam/keymanage/',

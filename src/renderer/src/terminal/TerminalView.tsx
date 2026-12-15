@@ -167,6 +167,42 @@ function toFileUrl(path: string): string {
   return `otimg://bg/${encodeURIComponent(path)}`
 }
 
+/**
+ * Whether the configured background image can actually be displayed.
+ *
+ * A stored path whose file was deleted (or whose read is refused) must behave
+ * as if no image were configured: the dark underlay, the transparent xterm
+ * surface and the 4.5 contrast floor all exist for a visible wallpaper, and
+ * applying them to a broken path leaves a black pane that reads as "the theme
+ * stopped working". The setting itself is left alone, so the image comes back
+ * on its own once the file exists again.
+ */
+function useBackgroundImageReady(path: string): boolean {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (path === '') {
+      setReady(false)
+      return
+    }
+    let cancelled = false
+    setReady(false)
+    const probe = new Image()
+    probe.onload = () => {
+      if (!cancelled) setReady(true)
+    }
+    probe.onerror = () => {
+      if (!cancelled) setReady(false)
+    }
+    probe.src = toFileUrl(path)
+    return () => {
+      cancelled = true
+      probe.onload = null
+      probe.onerror = null
+    }
+  }, [path])
+  return ready
+}
+
 export interface TerminalViewProps {
   /** pty session created via window.api.createPty() */
   sessionId: string
@@ -409,21 +445,20 @@ export function TerminalView({
   // The theme effect assigns `term.options.theme`, and xterm 6.1 builds and
   // discards a TextureAtlas on EVERY such assignment (xtermjs/xterm.js#6291,
   // unfixed upstream). So this group carries EXACTLY what the assignment
-  // consumes — the theme id, the custom themes, and whether a background image
-  // is set. The contrast floor and the scrim opacity/dim live in their own
+  // consumes — the theme id and the custom themes. The background-image side
+  // arrives separately as `bgActive` (a path that cannot be loaded must not
+  // count). The contrast floor and the scrim opacity/dim live in their own
   // groups: they cannot change the theme, and depending on them would burn an
   // atlas per slider tick.
   const themeOpts = useSettingsStore(
     useShallow((s) => ({
       themeId: s.settings.terminal.themeId,
-      customThemes: s.settings.customThemes,
-      hasImage: s.settings.terminal.backgroundImage !== ''
+      customThemes: s.settings.customThemes
     }))
   )
   const contrastOpts = useSettingsStore(
     useShallow((s) => ({
-      ratio: s.settings.terminal.minimumContrastRatio,
-      hasImage: s.settings.terminal.backgroundImage !== ''
+      ratio: s.settings.terminal.minimumContrastRatio
     }))
   )
   const bgOpts = useSettingsStore(
@@ -433,6 +468,9 @@ export function TerminalView({
       dim: s.settings.terminal.backgroundImageDim
     }))
   )
+  // Only a wallpaper that actually loaded may drive the terminal surface.
+  const bgReady = useBackgroundImageReady(bgOpts.image)
+  const bgActive = bgOpts.image !== '' && bgReady
   const rendererMode = useSettingsStore((s) => s.settings.terminal.rendererMode)
   // dockview owns this component's render slot, so an App→Workspace re-render
   // never reaches it: the language must be subscribed here and passed to
@@ -1181,7 +1219,7 @@ export function TerminalView({
       cursorBlink: fontOpts.cursorBlink,
       cursorStyle: fontOpts.cursorStyle,
       cursorInactiveStyle: fontOpts.cursorInactiveStyle,
-      theme: withChromeColors(themeColors as ITheme, bgOpts.image !== '', lightTheme),
+      theme: withChromeColors(themeColors as ITheme, bgActive, lightTheme),
       allowProposedApi: true,
       allowTransparency: true,
       // Light themes ship WCAG-compliant palettes, but apps still emit
@@ -1195,7 +1233,7 @@ export function TerminalView({
       // the theme's own colours are untouched. A background image keeps its
       // own 4.5 floor (xterm reads a transparent background as black).
       // (Spelled minimumContrastRatio — minContrastRatio is silently ignored.)
-      minimumContrastRatio: contrastFloor(contrastOpts.ratio, contrastOpts.hasImage),
+      minimumContrastRatio: contrastFloor(contrastOpts.ratio, bgActive),
       convertEol: false,
       windowsPty: { backend: 'conpty', buildNumber: 0 }
     })
@@ -1712,15 +1750,15 @@ export function TerminalView({
     if (!term) return
     const colors = getThemeById(themeOpts.themeId, themeOpts.customThemes).colors
     const lightTheme = isLightTheme(colors.background)
-    term.options.theme = withChromeColors(colors as ITheme, themeOpts.hasImage, lightTheme)
+    term.options.theme = withChromeColors(colors as ITheme, bgActive, lightTheme)
     term.options.drawBoldTextInBrightColors = !lightTheme
-  }, [themeOpts])
+  }, [themeOpts, bgActive])
 
   useEffect(() => {
     const term = termRef.current
     if (!term) return
-    term.options.minimumContrastRatio = contrastFloor(contrastOpts.ratio, contrastOpts.hasImage)
-  }, [contrastOpts])
+    term.options.minimumContrastRatio = contrastFloor(contrastOpts.ratio, bgActive)
+  }, [contrastOpts, bgActive])
 
   // ---- renderer mode changes: keep the instance, swap renderer, refit ----
   useEffect(() => {
@@ -1743,10 +1781,10 @@ export function TerminalView({
 
   const terminalClassName = useMemo(
     () =>
-      ['terminal-view', bgOpts.image !== '' && 'has-bg-image', className]
+      ['terminal-view', bgActive && 'has-bg-image', className]
         .filter(Boolean)
         .join(' '),
-    [className, bgOpts.image]
+    [className, bgActive]
   )
 
   /**
@@ -1977,7 +2015,7 @@ export function TerminalView({
           </div>
         )}
         <div className="terminal-view-dock" ref={hostRef}>
-          {bgOpts.image !== '' && (
+          {bgActive && (
             <div
               className="term-bg-image"
               style={{
@@ -1986,7 +2024,7 @@ export function TerminalView({
               }}
             />
           )}
-          {bgOpts.image !== '' && bgOpts.dim > 0 && (
+          {bgActive && bgOpts.dim > 0 && (
             <div
               className="term-bg-dim"
               style={{

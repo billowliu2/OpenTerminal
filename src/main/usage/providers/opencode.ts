@@ -17,6 +17,7 @@ export const opencode: ProviderDef = {
   id: 'opencode',
   name: 'OpenCode Zen Go',
   taglineKey: 'usage.providers.opencode.tagline',
+  logo: 'opencode',
   docsUrl: 'https://opencode.ai/docs/zen/',
   keyUrl: 'https://opencode.ai/zh/zen',
   buildRequest(key) {

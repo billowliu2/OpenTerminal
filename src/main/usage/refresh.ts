@@ -7,8 +7,8 @@
  */
 
 import { app, net } from 'electron'
-import type { ParseContext, ProviderDef, UsageAccount, UsageLocale, UsageResult, UsageSettings, UsageState } from '../../shared/usage'
-import { accountKey, mergeUsageSettings, sanitizeUsageResults, sanitizeUsageSettings } from '../../shared/usage'
+import type { ParseContext, ProviderDef, UsageAccount, UsageCurrencyOverride, UsageLocale, UsageResult, UsageSettings, UsageState } from '../../shared/usage'
+import { accountKey, mergeUsageSettings, sanitizeUsageCurrency, sanitizeUsageResults, sanitizeUsageSettings } from '../../shared/usage'
 import type {
   AlertSource,
   UsageAlertChangedEvent,
@@ -125,7 +125,13 @@ function makeCtxFetch(fetchImpl: UsageFetch): NonNullable<ParseContext['fetch']>
  */
 export async function fetchUsage(
   def: ProviderDef,
-  cfg: { apiKey: string; regionId?: string },
+  cfg: {
+    apiKey: string
+    regionId?: string
+    baseUrl?: string
+    userId?: string
+    currency?: UsageCurrencyOverride
+  },
   locale: UsageLocale,
   fetchImpl: UsageFetch = defaultFetch,
   now: () => number = Date.now
@@ -162,6 +168,9 @@ export async function fetchUsage(
 
     const metrics = await def.parseResponse(preflightJson, {
       regionId: cfg.regionId,
+      baseUrl: cfg.baseUrl,
+      userId: cfg.userId,
+      currency: cfg.currency,
       key: cfg.apiKey,
       fetch: makeCtxFetch(fetchImpl),
       locale
@@ -185,7 +194,14 @@ export function createUsageService(deps: UsageServiceDeps): {
   deleteAccount(id: string): void
   refreshAll(): Promise<Record<string, UsageResult>>
   refreshAccount(id: string): Promise<UsageResult>
-  testAccount(providerId: string, apiKey: string, regionId?: string): Promise<UsageResult>
+  testAccount(
+    providerId: string,
+    apiKey: string,
+    regionId?: string,
+    baseUrl?: string,
+    userId?: string,
+    currency?: string
+  ): Promise<UsageResult>
   /** Snapshot history for the given PUBLIC account keys, mapped to stable ids. */
   getSnapshots(accountKeys: string[], days: number | null): Record<string, AccountSnapshot[]>
   setSettings(partial: unknown): UsageSettings
@@ -379,7 +395,13 @@ export function createUsageService(deps: UsageServiceDeps): {
         }
         results[key] = await fetchUsage(
           def,
-          { apiKey, regionId: account.regionId },
+          {
+            apiKey,
+            regionId: account.regionId,
+            baseUrl: account.baseUrl,
+            userId: account.userId,
+            currency: account.currency
+          },
           language,
           fetchImpl,
           now
@@ -448,17 +470,42 @@ export function createUsageService(deps: UsageServiceDeps): {
       return result
     }
     // 单账号刷新只更新内存：不落缓存、不广播（调用方自己决定是否全量刷新）
-    const result = await fetchUsage(def, { apiKey, regionId: account.regionId }, language, fetchImpl, now)
+    const result = await fetchUsage(
+      def,
+      {
+        apiKey,
+        regionId: account.regionId,
+        baseUrl: account.baseUrl,
+        userId: account.userId,
+        currency: account.currency
+      },
+      language,
+      fetchImpl,
+      now
+    )
     results[key] = result
     return result
   }
 
-  async function testAccount(providerId: string, apiKey: string, regionId?: string): Promise<UsageResult> {
+  async function testAccount(
+    providerId: string,
+    apiKey: string,
+    regionId?: string,
+    baseUrl?: string,
+    userId?: string,
+    currency?: string
+  ): Promise<UsageResult> {
     const language = locale()
     const def = getProvider(providerId)
     if (!def) return { status: 'error', error: tFor(language, 'usage.providerErrors.unknownProvider') }
     // 不落盘、不写缓存、不广播
-    return fetchUsage(def, { apiKey, regionId }, language, fetchImpl, now)
+    return fetchUsage(
+      def,
+      { apiKey, regionId, baseUrl, userId, currency: sanitizeUsageCurrency(currency) },
+      language,
+      fetchImpl,
+      now
+    )
   }
 
   function saveAccount(input: unknown): UsageAccount {
