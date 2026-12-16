@@ -21,6 +21,19 @@ import { appLog, initAppLog, setAppLogEnabled } from './appLog'
 import { applyWindowChrome } from './windowChrome'
 import { onLanguageChange, t } from '@shared/i18n'
 import { getThemeById } from '@shared/theme'
+import { runUsageCli } from './usage/cli'
+
+// CLI mode: `OpenTerminal.exe usage add|list|remove|providers ...` writes the
+// usage account store and exits without creating a window, IPC, tray, or
+// updater. It runs before the single-instance lock so it also works while the
+// GUI is already running.
+const cliArgs = process.argv.slice(app.isPackaged ? 1 : 2)
+if (cliArgs[0] === 'usage') {
+  app.whenReady().then(async () => {
+    const code = await runUsageCli(cliArgs)
+    app.exit(code)
+  })
+} else {
 
 /** Re-create the main window (tray restore path after all windows are gone). */
 function showOrCreate(): void {
@@ -336,3 +349,4 @@ app.on('before-quit', () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
+}

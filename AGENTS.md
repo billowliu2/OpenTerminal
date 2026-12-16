@@ -144,6 +144,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - 契约 `src/shared/usage.ts`：`UsageAccount` 只有 `hasKey`，任何公开形状都不得带 apiKey/密文；sanitize 纯函数是 IPC 与缓存文件的唯一入口
 - 账号密文在 `src/main/usage/accountsStore.ts`（safeStorage、`plain:` 迁移、损坏文件 `.bak`），密钥只经 `getSecret` 进主进程刷新链路
 - 21 家适配器在 `src/main/usage/providers/`（按 registry 顺序）；文案 key 为 `usage.providers.<id>.tagline`，zh-TW/ja 必须真译，缺译会显示成 key
+- **CLI 配置入口**：`OpenTerminal.exe usage add --provider <id> --api-key <key> [--label name] [--base-url url] [--user-id id] [--currency CNY|USD]` 直接写入账号存储，不打开 GUI；`usage list` / `usage remove --id <id>` / `usage providers` 查看与删除。实现在 `src/main/usage/cli.ts`，由 `src/main/index.ts` 在单实例锁之前拦截
 - 自建网关两家（`newapi` / `sub2api`）都是 `skipPreflight`：`buildRequest` 只返回占位地址，真实请求在 `parseResponse` 内经 `ctx.fetch` 发；账号必须填 `baseUrl`（`normalizeBase` 去尾 `/` 再剥一层 `/v1`）。凭据不同——NewAPI 要网页后台 Access Token + `New-Api-User` 头（账号 `userId`），Sub2API 复用推理 key
 - NewAPI 的 `/api/status`（`quota_per_unit` + `custom_currency_symbol`）模块级缓存 5 分钟且**只缓存成功**，失败回退 500000 / `$`；币种归一 `¥`/`￥`→CNY、`$`→USD、`¤`→credits（配额）、未知符号原样当 unit（别谎报 USD）。账号可选 `currency: 'CNY' | 'USD'` 覆盖站点符号（`supportsCurrencyOverride` 控制表单显示，保存/测试连接都携带）；钱包 `quota`/`used_quota` 都除 qpu，0/0 = 无限（`unit:'unlimited'`）；订阅行在前钱包行在后，`next_reset_time` 秒/毫秒都收
 - Sub2API `GET {base}/v1/usage`：`isValid:false` → keyInvalid，缺 `mode` → notGateway；行序 quota → rate_limits（5h/1d/7d）→ 仅 `mode==='unrestricted'` 才出订阅日/周/月窗口 → 全空才用 `balance`/`remaining` 兜底 → 仍空 noUsage；`reset_at` 走 `Date.parse`
