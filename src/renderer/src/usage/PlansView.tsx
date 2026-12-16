@@ -18,6 +18,7 @@ import {
   type PlanCard
 } from './plansViewModel'
 import { PlanCardView } from './PlanCard'
+import { ProviderMark } from './logos'
 import { AccountDrawer } from './AccountDrawer'
 import { SubscriptionCardView } from './SubscriptionCard'
 import { SubscriptionManageDrawer } from './SubscriptionManageDrawer'
@@ -47,11 +48,6 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) return error.message
   if (typeof error === 'string' && error.trim().length > 0) return error
   return String(error)
-}
-
-function providerInitial(name: string): string {
-  const trimmed = name.trim()
-  return trimmed.length > 0 ? trimmed[0].toUpperCase() : '?'
 }
 
 function providerByName(a: UsageProviderMeta, b: UsageProviderMeta): number {
@@ -427,9 +423,7 @@ export function PlansView(): React.JSX.Element {
       key: provider.id,
       label: (
         <div className="usage-provider-option">
-          <span className="usage-avatar" aria-hidden>
-            {providerInitial(provider.name)}
-          </span>
+          <ProviderMark slug={provider.logo} name={provider.name} size={22} />
           <span className="usage-provider-option-text">
             <span className="usage-provider-option-name">{provider.name}</span>
             <span className="usage-provider-option-tagline">{t(provider.taglineKey)}</span>
