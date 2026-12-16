@@ -29,7 +29,16 @@ import 'dockview-react/dist/styles/dockview.css'
 
 import { connectPromptFor, type HostKeyPromptEvent, type SshConnection, type SshSecretOverride } from '@shared/connections'
 import { DEFAULT_LANGUAGE, t, tFor, type Language } from '@shared/i18n'
-import { nextTerminalTitle, retitleAutoTitles } from '@shared/terminalTitle'
+import { autoTerminalTitleNumber, nextTerminalTitle, retitleAutoTitles } from '@shared/terminalTitle'
+import { buildLaunchArgs, getLaunchAgent, type AgentLaunchSelection } from '@shared/agentLaunch'
+import {
+  planAutoTitleDedupe,
+  positionForPlacement,
+  refsFromDockview,
+  type NewTerminalPlacement
+} from './terminalPlacement'
+import { NewTerminalLauncher } from './NewTerminalLauncher'
+import { useNewTerminalLauncherStore } from './newTerminalLauncherStore'
 import { ConnectionSidebar } from '../connections/ConnectionSidebar'
 import type { ConnectionSidebarHandle } from '../connections/ConnectionSidebar'
 import { UsageWorkspace } from '../usage/UsageWorkspace'
@@ -41,7 +50,7 @@ import { applyTemplatePayload, type DockviewLike } from './templateApply'
 import { useBroadcastStore, writeBroadcast } from './broadcastStore'
 import { forgetSessionCwd, getSessionCwd, onSessionCwdChange, setSessionCwd } from './sessionCwdStore'
 import { useSettingsStore } from '@renderer/settings/store'
-import { HOST_KEY_PROMPT_TTL_MS, type SessionSnapshot, type SessionPanelState } from '@shared/ipc'
+import { HOST_KEY_PROMPT_TTL_MS, type PtyStartup, type SessionSnapshot, type SessionPanelState } from '@shared/ipc'
 import type { WorkspaceMode } from './workspaceMode'
 import { useWorkspaceModeStore } from './workspaceModeStore'
 import { decideModeClick } from './modeRailGesture'
@@ -158,6 +167,15 @@ function sessionIdOf(panel: IDockviewPanel | undefined): string | undefined {
   return (panel?.params as TerminalParams | undefined)?.sessionId
 }
 
+/** Renderer-visible platform, for the launch argument builder (only the
+ *  shell-flavouring choices need it, not the startup contract itself). */
+function rendererPlatform(): 'win32' | 'darwin' | 'linux' {
+  const raw = (typeof navigator !== 'undefined' ? navigator.platform : '').toLowerCase()
+  if (raw.includes('win')) return 'win32'
+  if (raw.includes('mac')) return 'darwin'
+  return 'linux'
+}
+
 /**
  * A dockview panel id.
  *
@@ -264,31 +282,25 @@ function apiOfMode(mode: WorkspaceMode, terminalApi: DockviewApi | undefined, ss
 /** Shared per-mode right-header actions (the "＋" creates a terminal in the
  *  terminal dockview and hints from the server list in the ssh dockview). */
 function createTabActions(mode: WorkspaceMode): (props: IDockviewHeaderActionsProps) => React.JSX.Element {
-  function TabActions({ containerApi, group }: IDockviewHeaderActionsProps): React.JSX.Element {
+  function TabActions({ group }: IDockviewHeaderActionsProps): React.JSX.Element {
     // dockview renders the header actions from its own slot, outside the
     // App→Workspace re-render path, so the language is subscribed here (and
     // passed down to the buttons) and every string goes through `tFor`.
     const language = useSettingsStore((s) => s.settings.system.language ?? DEFAULT_LANGUAGE)
-    // The per-group "＋" creates a local terminal — SSH sessions can only be
-    // opened from the server list, so in ssh mode the button just hints.
+    // The per-group "＋" opens the new-terminal launcher in this group — SSH
+    // sessions can only be opened from the server list, so in ssh mode the
+    // button just hints. Shift+click is the escape hatch: a blank shell right
+    // away, in this same group.
     const { message } = App.useApp()
-    const handleAdd = (): void => {
+    const handleAdd = (e?: React.MouseEvent<HTMLElement>): void => {
       if (mode === 'ssh') {
         message.info(tFor(language, 'workspace.hint.sshFromList'))
         return
       }
-      void (async (): Promise<void> => {
-        const result = await window.api.createPty()
-        setSessionCwd(result.id, result.cwd)
-        containerApi.addPanel<TerminalParams>({
-          id: panelId(),
-          component: TERMINAL_COMPONENT,
-          tabComponent: TERMINAL_TAB_COMPONENT,
-          title: nextTerminalTitle(containerApi.panels.map((p) => p.title)),
-          params: { sessionId: result.id, sessionKind: 'local' },
-          position: { referenceGroup: group.id, direction: 'within' }
-        })
-      })()
+      const store = useNewTerminalLauncherStore.getState()
+      const placement: NewTerminalPlacement = { kind: 'group', groupId: group.id }
+      if (e?.shiftKey) store.requestBlank(placement)
+      else store.request(placement)
     }
 
     return (
@@ -436,15 +448,19 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     window.api.killPty(sessionId)
   }, [])
 
-  const createSession = useCallback(async (cwd?: string): Promise<string> => {
-    // `cwd` is the memory hook: a restored pane and a freshly opened one both
-    // start where the user left off. The main process validates the path and
-    // answers with the directory it actually used, which seeds the cwd store so
-    // an immediate snapshot save already reflects it.
-    const result = await window.api.createPty(cwd ? { cwd } : {})
-    setSessionCwd(result.id, result.cwd)
-    return result.id
-  }, [])
+  const createSession = useCallback(
+    async (cwd?: string, startup?: PtyStartup): Promise<string> => {
+      // `cwd` is the memory hook: a restored pane and a freshly opened one both
+      // start where the user left off. The main process validates the path and
+      // answers with the directory it actually used, which seeds the cwd store so
+      // an immediate snapshot save already reflects it.
+      const opts = startup ? { ...(cwd ? { cwd } : {}), startup } : cwd ? { cwd } : {}
+      const result = await window.api.createPty(opts)
+      setSessionCwd(result.id, result.cwd)
+      return result.id
+    },
+    []
+  )
 
   /** Rebuild the local-terminal list for the sidebar's "终端" section. The
    *  terminal dockview holds only local sessions, so it is the single source. */
@@ -766,9 +782,12 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
   }, [])
 
   /** New local terminals always land in the terminal dockview. Ensure it is
-   *  visible first so the new panel shows up. */
+   *  visible first so the new panel shows up. `placement` carries where the
+   *  launcher was opened from (group tab bar / split / default), and `launch`
+   *  is the optional agent selection. Errors propagate to the launcher so it
+   *  can surface them — nothing is swallowed here. */
   const addTerminal = useCallback(
-    async (direction?: 'right' | 'below'): Promise<void> => {
+    async (placement: NewTerminalPlacement = { kind: 'default' }, launch?: AgentLaunchSelection): Promise<void> => {
       const current = terminalApiRef.current
       if (!current) return
       useWorkspaceModeStore.getState().setMode('terminal')
@@ -776,19 +795,38 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
       // most recent one we saw (e.g. the pane they just closed).
       const inherit =
         getSessionCwd(sessionIdOf(activeTerminalPanelRef.current)) ?? lastLocalCwdRef.current ?? undefined
-      const sessionId = await createSession(inherit)
-      const reference = activeTerminalPanelRef.current
+
+      let startup: PtyStartup | undefined
+      let title: string | undefined
+      if (launch) {
+        const spec = getLaunchAgent(launch.agentId)
+        if (!spec) throw new Error(`Unknown launch agent: ${String(launch.agentId)}`)
+        const args = buildLaunchArgs(spec, {
+          model: launch.model,
+          effort: launch.effort,
+          prompt: launch.prompt,
+          platform: rendererPlatform()
+        })
+        startup = {
+          executable: launch.commandPath,
+          args,
+          agentId: launch.agentId,
+          ...(launch.model ? { model: launch.model } : {}),
+          ...(launch.effort ? { effort: launch.effort } : {})
+        }
+        title = spec.label
+      }
+
+      const sessionId = await createSession(inherit, startup)
+      const position = positionForPlacement(placement, refsFromDockview(current))
 
       current.addPanel<TerminalParams>({
         id: panelId(),
         component: TERMINAL_COMPONENT,
         tabComponent: TERMINAL_TAB_COMPONENT,
-        title: nextTerminalTitle(current.panels.map((p) => p.title)),
+        title: title ?? nextTerminalTitle(current.panels.map((p) => p.title)),
         params: { sessionId, sessionKind: 'local' },
-        position:
-          reference && direction
-            ? { referencePanel: reference.id, direction }
-            : undefined
+        ...(position ? { position } : {})
       })
     },
     [createSession]
@@ -876,27 +914,36 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     [requestedConn, connect]
   )
 
-  const handleNewTerminal = useCallback((): void => {
-    void addTerminal()
-  }, [addTerminal])
+  const handleNewTerminal = useCallback((e?: React.MouseEvent<HTMLElement>): void => {
+    const store = useNewTerminalLauncherStore.getState()
+    if (e?.shiftKey) store.requestBlank({ kind: 'default' })
+    else store.request({ kind: 'default' })
+  }, [])
 
-  /** Icon-rail "＋": in terminal mode make a terminal; in ssh mode hand off to
-   *  the server list instead (SSH sessions can't be created on the fly). */
-  const handleRailNewTerminal = useCallback((): void => {
+  /** Icon-rail "＋": in terminal mode open the launcher (Shift+click = blank
+   *  terminal right away); in ssh mode hand off to the server list instead. */
+  const handleRailNewTerminal = useCallback((e?: React.MouseEvent<HTMLElement>): void => {
     const mode = useWorkspaceModeStore.getState().mode
     if (mode === 'ssh') {
       message.info(t('workspace.hint.sshFromList'))
       return
     }
-    void addTerminal()
-  }, [addTerminal, message])
+    const store = useNewTerminalLauncherStore.getState()
+    if (e?.shiftKey) store.requestBlank({ kind: 'default' })
+    else store.request({ kind: 'default' })
+  }, [message])
 
   const handleSplit = useCallback(
     (direction: 'right' | 'below'): void => {
       const mode = useWorkspaceModeStore.getState().mode
       if (mode === 'terminal') {
-        // New local terminal split in the terminal workspace.
-        void addTerminal(direction)
+        // New local terminal split in the terminal workspace: remember the
+        // active panel and direction, the launcher hands the placement back.
+        const reference = activeTerminalPanelRef.current
+        const placement: NewTerminalPlacement = reference
+          ? { kind: 'split', referencePanelId: reference.id, direction }
+          : { kind: 'default' }
+        useNewTerminalLauncherStore.getState().request(placement)
         return
       }
       // ssh mode: split only when there's already a live SSH session to split.
@@ -920,7 +967,7 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         position: { referencePanel: reference.id, direction }
       })
     },
-    [message, addTerminal]
+    [message]
   )
 
   const handleSaveTemplate = useCallback(async (name: string): Promise<void> => {
@@ -1075,16 +1122,16 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
       // Local terminals only: an SSH pane is titled with its server name, and a
       // split deliberately shares that title with its sibling, so the terminal
       // numbering pattern is the wrong remedy there.
-      const seenTitles = new Set<string>()
+      const dedupePlan = planAutoTitleDedupe(
+        [...(terminal?.panels ?? []), ...(ssh?.panels ?? [])]
+          .filter((p) => (p.params as TerminalParams | undefined)?.sessionKind !== 'ssh')
+          .map((p) => ({ id: p.id, title: p.title ?? '' })),
+        autoTerminalTitleNumber,
+        nextTerminalTitle
+      )
       for (const p of [...(terminal?.panels ?? []), ...(ssh?.panels ?? [])]) {
-        if ((p.params as TerminalParams | undefined)?.sessionKind === 'ssh') continue
-        const title = p.title ?? ''
-        if (!title) continue
-        if (seenTitles.has(title)) {
-          const fresh = nextTerminalTitle(seenTitles)
-          p.setTitle(fresh)
-          seenTitles.add(fresh)
-        } else seenTitles.add(title)
+        const fresh = dedupePlan.get(p.id)
+        if (fresh !== undefined) p.setTitle(fresh)
       }
       lastLocalCwdRef.current = snapshot.lastLocalCwd ?? lastLocalCwdRef.current
       useWorkspaceModeStore.getState().setMode(snapshot.mode)
@@ -1280,6 +1327,46 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     if (changed) retitleAutoPanels()
   }, [language, retitleAutoPanels])
 
+  // Escape hatch: any "＋" with Shift creates a blank shell directly, without
+  // opening the launcher. The request carries the placement so a Shift+click on
+  // a group's "＋" still lands inside that group.
+  useEffect(() => {
+    let prevBlank = useNewTerminalLauncherStore.getState().blankRequestId
+    return useNewTerminalLauncherStore.subscribe((state) => {
+      if (state.blankRequestId === prevBlank) return
+      prevBlank = state.blankRequestId
+      if (state.blankRequestId == null) return
+      const placement = state.placement
+      void addTerminal(placement, undefined).catch((error: unknown) => {
+        console.error('[workspace] blank terminal failed', error)
+      })
+    })
+  }, [addTerminal])
+
+  // The launcher is a terminal-workspace surface: switching away from the
+  // terminal workspace closes it. Locking the app (dataset.locked = 'true')
+  // closes it too, observed on <html> because the lock state is only exposed
+  // there.
+  useEffect(() => {
+    const closeIfOpen = (): void => {
+      const store = useNewTerminalLauncherStore.getState()
+      if (store.open) store.close()
+    }
+    if (useWorkspaceModeStore.getState().mode !== 'terminal') closeIfOpen()
+    const offMode = useWorkspaceModeStore.subscribe((state) => {
+      if (state.mode !== 'terminal') closeIfOpen()
+    })
+    if (document.documentElement.dataset.locked === 'true') closeIfOpen()
+    const observer = new MutationObserver(() => {
+      if (document.documentElement.dataset.locked === 'true') closeIfOpen()
+    })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-locked'] })
+    return () => {
+      offMode()
+      observer.disconnect()
+    }
+  }, [])
+
   const layoutMenu = useMemo<MenuProps>(
     () => ({
       items: [
@@ -1392,6 +1479,9 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         />
       )}
 
+      {/* Single launcher instance for every new-terminal entry. */}
+      <NewTerminalLauncher onLaunch={addTerminal} />
+
       <SaveTemplateModal
         open={saveOpen}
         onCancel={() => setSaveOpen(false)}
@@ -1409,7 +1499,13 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
 }
 
 /** "＋" renders the new-terminal button (per-group tab addition). */
-function AddTerminalGroupButton({ onClick, language }: { onClick: () => void; language: Language }): React.JSX.Element {
+function AddTerminalGroupButton({
+  onClick,
+  language
+}: {
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void
+  language: Language
+}): React.JSX.Element {
   return (
     <button
       type="button"
@@ -1550,7 +1646,7 @@ const IconRail = memo(function IconRail({
   layoutMenu
 }: {
   onOpenSettings: () => void
-  onNewTerminal: () => void
+  onNewTerminal: (e?: React.MouseEvent<HTMLButtonElement>) => void
   onToggleSidebar: () => void
   sidebarOpen: boolean
   connecting: boolean

@@ -15,13 +15,17 @@ import DeepSeek from '@lobehub/icons/es/DeepSeek'
 import Devin from '@lobehub/icons/es/Devin'
 import Gemini from '@lobehub/icons/es/Gemini'
 import GithubCopilot from '@lobehub/icons/es/GithubCopilot'
+import Goose from '@lobehub/icons/es/Goose'
 import Grok from '@lobehub/icons/es/Grok'
+import HermesAgent from '@lobehub/icons/es/HermesAgent'
 import Kimi from '@lobehub/icons/es/Kimi'
 import KiloCode from '@lobehub/icons/es/KiloCode'
 import Kiro from '@lobehub/icons/es/Kiro'
 import Minimax from '@lobehub/icons/es/Minimax'
+import Mistral from '@lobehub/icons/es/Mistral'
 import Novita from '@lobehub/icons/es/Novita'
 import Ollama from '@lobehub/icons/es/Ollama'
+import OpenClaw from '@lobehub/icons/es/OpenClaw'
 import OpenCode from '@lobehub/icons/es/OpenCode'
 import OpenRouter from '@lobehub/icons/es/OpenRouter'
 import Pi from '@lobehub/icons/es/Pi'
@@ -147,6 +151,44 @@ export const AGENT_ICONS: Record<string, BrandIcon> = {
   'antigravity-cli': (size) => <Antigravity.Color size={size} />
 }
 
+/**
+ * Brand marks for the new-terminal launcher rows, keyed by the shared
+ * `LaunchAgentId`. Partial on purpose: agents with no recognizable brand mark
+ * (Aider, Continue, Auggie, …) degrade to the letter tile in `BrandMark`.
+ */
+export const LAUNCH_AGENT_ICONS: Record<string, BrandIcon> = {
+  claude: (size) => <Claude.Color size={size} />,
+  codex: (size) => <Codex.Color size={size} />,
+  antigravity: (size) => <Antigravity.Color size={size} />,
+  grok: (size) => <Grok.Avatar size={size} />,
+  copilot: (size) => <GithubCopilot.Avatar size={size} />,
+  opencode2: (size) => <OpenCode.Avatar size={size} />,
+  opencode: (size) => <OpenCode.Avatar size={size} />,
+  'mimo-code': (size) => <XiaomiMiMo.Avatar size={size} />,
+  'minimax-code': (size) => <Minimax.Color size={size} />,
+  trae: (size) => <Trae.Color size={size} />,
+  dsh: (size) => <DeepSeek.Color size={size} />,
+  qoder: (size) => <Qoder.Color size={size} />,
+  'qoder-cn': (size) => <Qoder.Color size={size} />,
+  zcode: img(zcodeLogo),
+  pi: (size) => <Pi.Avatar size={size} />,
+  gemini: (size) => <Gemini.Color size={size} />,
+  goose: (size) => <Goose.Avatar size={size} />,
+  amp: (size) => <Amp.Color size={size} />,
+  kilo: (size) => <KiloCode.Avatar size={size} />,
+  kiro: (size) => <Kiro.Color size={size} />,
+  cline: (size) => <Cline.Avatar size={size} />,
+  'command-code': img(commandcodeLogo),
+  cursor: (size) => <Cursor.Avatar size={size} />,
+  kimi: (size) => <Kimi.Color size={size} />,
+  'mistral-vibe': (size) => <Mistral.Color size={size} />,
+  'qwen-code': (size) => <Qwen.Color size={size} />,
+  hermes: (size) => <HermesAgent.Avatar size={size} />,
+  openclaw: (size) => <OpenClaw.Color size={size} />,
+  codebuddy: (size) => <CodeBuddy.Color size={size} />,
+  devin: (size) => <Devin.Color size={size} />
+}
+
 function useIsLightTheme(): boolean {
   const theme = useResolvedTheme()
   return isLightTheme(theme.colors.background)
@@ -269,6 +311,30 @@ export function AgentMark({
       size={size}
       className={className}
       invert={light && client === 'kimi'}
+    />
+  )
+}
+
+/** Launcher brand mark, keyed by the shared LaunchAgentId. */
+export function LaunchAgentMark({
+  agentId,
+  name,
+  size,
+  className
+}: {
+  agentId: string
+  name: string
+  size?: number
+  className?: string
+}): React.JSX.Element {
+  const light = useIsLightTheme()
+  return (
+    <BrandMark
+      icon={LAUNCH_AGENT_ICONS[agentId]}
+      name={name}
+      size={size}
+      className={className}
+      invert={light && agentId === 'kimi'}
     />
   )
 }

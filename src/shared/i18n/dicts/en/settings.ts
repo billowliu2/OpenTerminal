@@ -386,7 +386,11 @@ const settings: Record<string, string> = {
   'settings.about.check': 'Check for updates',
   'settings.about.checkingButton': 'Checking',
   'settings.about.changelog': 'Changelog',
-  'settings.about.changelogEmpty': 'No changelog available'
+  'settings.about.changelogEmpty': 'No changelog available',
+  'settings.about.installConfirmTitle': 'Sessions are still running',
+  'settings.about.installConfirmContent': 'The update will interrupt {count} running session(s). Continue?',
+  'settings.about.installAnyway': 'Install anyway',
+  'settings.about.installFailed': 'Failed to install the update: {message}'
 }
 
 export default settings

@@ -8,6 +8,7 @@ import { t } from '../shared/i18n'
 import { broadcast } from './broadcast'
 import { devUpdateFeedUrl } from './devEnv'
 import { loadSettings } from './settingsStore'
+import { countLiveSessions } from './pty'
 import { markQuitting, notifyUpdate } from './tray'
 
 /**
@@ -629,13 +630,16 @@ export function registerUpdateIpc(): void {
   // Wrapped, not passed directly: an ipcMain handler receives the event as its
   // first argument, which would land in `source`.
   ipcMain.handle(Ipc.UPDATE_DOWNLOAD, () => handleDownload('manual'))
-  ipcMain.handle(Ipc.UPDATE_INSTALL, () => {
-    if (!app.isPackaged) return
+  ipcMain.handle(Ipc.UPDATE_INSTALL, (_event, confirmed: unknown) => {
+    const liveSessions = countLiveSessions()
+    if (!app.isPackaged) return { liveSessions }
+    if (liveSessions > 0 && confirmed !== true) return { liveSessions }
     // The close interceptor (tray flow) would swallow this quit — mark first.
     markQuitting()
     // (isSilent, isForceRunAfter): relaunch the installed build, otherwise the
     // app would just disappear on "restart to update".
     autoUpdater.quitAndInstall(false, true)
+    return { liveSessions }
   })
   ipcMain.handle(Ipc.UPDATE_CHANGELOG, fetchChangelog)
   ipcMain.handle(Ipc.UPDATE_STATE_GET, () => state)

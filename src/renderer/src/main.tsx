@@ -2,6 +2,7 @@ import ReactDOM from 'react-dom/client'
 import { useEffect, type ReactNode } from 'react'
 import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import type { AppApi } from '@shared/api'
+import { LAUNCH_AGENTS } from '@shared/agentLaunch'
 import type { LockSettingsState } from '@shared/ipc'
 import { PROBE_VERSION } from '@shared/redosProbes'
 import { DEFAULT_SETTINGS, FONT_LIMITS } from '@shared/settings'
@@ -294,6 +295,10 @@ if (typeof window !== 'undefined' && !window.api) {
       error: 'local scan is unavailable in the browser build',
       binaryAvailable: false
     }),
+    // A plain browser has no main process, so detection cannot run: every agent
+    // reads as `unknown` (never empty, never faked as installed).
+    detectAgentLaunch: async () =>
+      LAUNCH_AGENTS.map((spec) => ({ id: spec.id, state: 'unknown' as const })),
     // P5: a plain browser page has no filesystem to configure agents on. The
     // stub reports "not installed" instead of pretending there is a config.
     agentConfigRead: async (agent) => ({
@@ -327,7 +332,7 @@ if (typeof window !== 'undefined' && !window.api) {
     updateCheck: async () => ({ status: 'dev' as const, currentVersion: 'dev' }),
     getUpdateState: async () => ({ status: 'dev' as const, currentVersion: 'dev' }),
     updateDownload: async () => undefined,
-    updateInstall: async () => undefined,
+    updateInstall: async () => ({ liveSessions: 0 }),
     updateChangelog: async () => [],
     onUpdateState: () => noop,
     getSessionState: async () => null,

@@ -65,6 +65,7 @@ import {
 import { broadcast } from './broadcast'
 import { CommandsStore, defaultCommandsPath } from './commands'
 import type { CommandItem } from '../shared/commands'
+import { detectAgentLaunch } from './agentLaunchDetect'
 import { createPty, killPty, resizePty, writePty, openSession, configureSessionRuntime, getSessionReplay, sessionState, registerLogHooks } from './pty'
 import { respondZmodem } from './zmodem'
 import { appLog } from './appLog'
@@ -499,6 +500,11 @@ export function registerIpc(): void {
     const key = typeof cardKey === 'string' ? cardKey.trim() : ''
     subscriptionService.clearCredential(key)
   })
+
+  // ---- new-terminal launcher: CLI detection (45s in-process cache) ----
+  ipcMain.handle(Ipc.AGENT_LAUNCH_DETECT, (_event, force?: unknown) =>
+    detectAgentLaunch(force === true)
+  )
 
   // ---- agent configuration (P5; the main process owns the file I/O) ----
   ipcMain.handle(Ipc.AGENT_CONFIG_READ, (_event, agent: unknown) =>

@@ -52,7 +52,14 @@ const BUNDLES = [
   // Update service: feed probe/fallback. `electron-updater` is aliased to a
   // stub (the real package boots Electron), and the shell half (tray.ts) pulls
   // a `?asset` import, hence LOADERS.
-  { entry: 'src/main/updater.ts', out: 'tests/.updater.cjs', alias: { 'electron-updater': './tests/electron-updater-stub.cjs' } },
+  // Native PTY/SSH modules stay external: updater.ts reads the live-session
+  // count from pty.ts, and esbuild must not try to load their `.node` addons.
+  {
+    entry: 'src/main/updater.ts',
+    out: 'tests/.updater.cjs',
+    external: ['@lydell/node-pty', 'ssh2', 'cpu-features'],
+    alias: { 'electron-updater': './tests/electron-updater-stub.cjs' }
+  },
   // IPC sender-frame guard: driven through the real registerIpc registration
   // path (the stub records handlers instead of dropping them).
   {

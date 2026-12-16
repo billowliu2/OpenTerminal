@@ -6,7 +6,7 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 
 - 开发：`npm run dev`（主进程改动不热重建，需重启）。dev 实例用独立 `%APPDATA%\OpenTerminal-dev` + 独立单实例锁，可与正式版并存，测试数据不进真实配置
 - 类型检查：`npm run typecheck`；渲染层单独：`npx tsc --noEmit -p tsconfig.web.json`
-- 测试：`npm test`（pretest 先 typecheck → `tests/build-bundles.cjs` 重建 → **63** 个离线测试，测试链共 **64** 步，第 1 步 bundle 重建不计入测试数；清单见 `package.json` 的 `test` 脚本）。渲染层纯函数测试用 Node 22.18+ 原生类型剥离直连 `.ts` 源文件，Node 20/22.17 以下报 `ERR_UNKNOWN_FILE_EXTENSION`；真实服务器测试需 `JD_*` 凭据，不在列
+- 测试：`npm test`（pretest 先 typecheck → `tests/build-bundles.cjs` 重建 → **68** 个离线测试，测试链共 **69** 步，第 1 步 bundle 重建不计入测试数；清单见 `package.json` 的 `test` 脚本）。渲染层纯函数测试用 Node 22.18+ 原生类型剥离直连 `.ts` 源文件，Node 20/22.17 以下报 `ERR_UNKNOWN_FILE_EXTENSION`；真实服务器测试需 `JD_*` 凭据，不在列
 - 依赖分类：**只有 `src/main/`/`src/preload/` 实际 import 的包才能进 `dependencies`**；纯渲染层依赖一律 devDependencies（Vite 全量打包进 out/renderer，`externalizeDepsPlugin` 不作用渲染层）
 - 打包：`npm run dist`（predist = verify-deps → npm test → build；build 后跑 `tests/worker-artifact.mjs` 防 `?nodeWorker` 产物静默丢失；末尾 `npm install --package-lock-only` 对齐 lockfile 根版本，**发布提交必须带 package-lock.json**）。CI（`.github/workflows/ci.yml`，windows-latest + Node 22）只验证不打包不发布
 - 国内镜像：`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ npm run dist`
@@ -277,3 +277,14 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 - **`PlansView` 是双区块**：`!hydrated` 只挡整个滚动区；账号区块空态降级成区块内紧凑引导，**订阅区块无条件存在**（0 个 API-Key 账号也有「管理订阅」入口）。两个网格各自持有 drag/busy ref，互不干扰；顶部「刷新」`Promise.all` 同时刷账号并强制探测订阅卡；页面首次可见+已水合做一次**非强制**探测（`autoProbedRef` 只触发一次）
 - 凭据安全：粘贴文本只存在于抽屉组件 state 与 IPC 载荷，公开 settings 只有 `credentials: {card: true}`，**不回显、不日志、不写 store**
 - 文案：`usage.subscriptions.*` 四语言 176 键 + `usage.plans.accountsSection`，键集一致且无空串由测试守门
+
+## 新建终端启动器（P0）与更新前保护（P3a）
+
+- 目录 `src/shared/agentLaunch.ts` 固定 **46 家独立 CLI**（Orac 47 个 TUI 中排除专有 wrapper `claude-agent-teams`）；模型/力度只取静态种子或 P5 配置，未知能力不伪造。`tests/agent-launch.mjs` 锁目录、参数映射、提示词校验与 PowerShell/cmd/POSIX 转义
+- `agentLaunchDetect.ts` 同时探测 PATH/PATHEXT 与已知安装目录，返回完整 46 项三态；`installed` 必须有非空绝对 `commandPath`，异常是 `unknown`；45s 缓存按上下文分键，新代次才可写缓存，迟到的旧探测不能覆盖 force 结果
+- `PtyCreateOptions.startup` 只接受结构化 `{ executable, args, agentId?, model?, effort? }`；主进程先校验/转义再 spawn shell，注册 replay 与退出监听后写入单行命令；写失败 kill + 清会话/replay + 抛错，诊断只含 agent/model/effort，**不记 prompt**。CLI 退出后 shell 保留
+- `newTerminalLauncherStore` + 单例 `NewTerminalLauncher` 统一空态/IconRail/标签栏/分屏入口；placement 经 `terminalPlacement.ts` 落位，失效引用回 default。Shift+点击与 Ctrl+Enter 直达空白终端；按钮原生 Enter 不得被容器全局启动拦截
+- **工作区记忆不可回归**：boot 兜底直接空白终端，不弹启动器；`session.json` schema、`bootDoneRef`、恢复/rebind、每面板 cwd 与 `lastLocalCwd` 不改；启动器只把 model/effort 写 `ot.newTerminal.lastSelection`，prompt 不落盘、不进快照；智能体标题不参与自动编号去重
+- P5 的 kimi/opencode/mcode 配置只读复用，启动时不得为选模型/力度改写 CLI 配置；mcode 无 model/effort argv，Kimi 无 effort
+- 更新前保护：主进程 `UPDATE_INSTALL` 通过 `countLiveSessions()` 返回本地 + SSH 活会话数；有会话且 `confirmed !== true` 时不得 `markQuitting/quitAndInstall`，渲染层确认后再次调用。dev 返回数量但不安装。跨更新存活需另立 P3b daemon，本轮未做
+- 调研与验收记录：`docs/RESEARCH-2026-12-16-new-terminal-launcher.md`；新增测试 `agent-launch.mjs` / `agent-launch-detect.mjs` / `agent-startup.mjs` / `new-terminal-launcher-view.mjs` / `workspace-launcher.mjs`

@@ -37,6 +37,10 @@
  *     and a manual check is never suppressed
  *   - balloons respect their guards (Windows only, tray present, no visible
  *     window)
+ *   - installing with live sessions requires confirmation: an unconfirmed
+ *     UPDATE_INSTALL only reports `{ liveSessions }` and never marks quitting or
+ *     calls quitAndInstall; `confirmed: true` (or 0 sessions) installs; dev builds
+ *     never install
  *
  * Build: node tests/build-bundles.cjs
  * Run:   node tests/updater-fallback.mjs   (must exit 0)
@@ -49,6 +53,8 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
+const esbuild = require('esbuild')
+const ROOT = join(__dirname, '..')
 
 // ---- stub control -----------------------------------------------------------
 // Must be installed BEFORE the bundle is required (the stub reads globals).
@@ -61,6 +67,9 @@ const ctl = {
   lastToken: undefined
 }
 globalThis.__otAutoUpdater = ctl
+// Session count the bundled updater sees through its `./pty` import (replaced
+// with a tiny test stub while bundling — see requireUpdater below).
+globalThis.__otLiveSessions = 0
 
 let fetchImpl = undefined
 globalThis.__otFetch = (url, init) => {
@@ -74,41 +83,72 @@ const stub = require('./electron-stub.cjs')
 stub.__setPackaged(false)
 
 /**
- * Load the bundle with its inlined tray slot exposed, and hand the test's own
- * `Tray` stub to it.
+ * Bundle the real updater into a temp dir for this run. `./pty` is replaced by
+ * a tiny stub exporting `countLiveSessions` backed by `globalThis.__otLiveSessions`
+ * (the updater's session-count seam for tests; pulling in the real session layer
+ * would drag native node-pty/ssh2 binaries into the offline bundle).
  *
- * Why this is needed: `src/main/tray.ts` keeps the tray in a module-level slot
+ * The bundle text is also re-emitted with appended lines exposing the inlined
+ * tray/quitting slots — src/main/tray.ts keeps the tray in a module-level slot
  * that only `initTray()` fills, and `initTray` is not something updater.ts
- * imports — esbuild drops it, so the bundle has no way to create a tray at all
- * and `notifyUpdate` (the sole balloon producer, and what the balloon assertions
- * are about) always returns at its `!tray` guard. The bundle text is therefore
- * re-emitted with ONE appended line that reads/writes that slot, and that copy —
- * byte-identical otherwise — is the module under test. Nothing under src/ is
- * touched, and `require('./.updater.cjs')` is still what is exercised, just via a
- * copy built from the freshly compiled file.
- *
- * `slot` stays undefined if a future build renames or drops the slot; the
- * balloon checks then skip (with a printed reason) rather than fail.
+ * imports — so the balloon assertions and the "unconfirmed install does not
+ * mark quitting" check can observe them.
  */
 let bundleTmpDir
-const requireUpdater = () => {
-  const source = readFileSync(join(__dirname, '.updater.cjs'), 'utf8')
-  if (!/^var tray = null;$/m.test(source)) return { module: require('./.updater.cjs'), slot: undefined }
+const liveSessionsStub = {
+  name: 'live-sessions-stub',
+  setup(build) {
+    build.onResolve({ filter: /^\.\/pty$/ }, () => ({ path: 'pty', namespace: 'ot-pty-stub' }))
+    build.onLoad({ filter: /.*/, namespace: 'ot-pty-stub' }, () => ({
+      contents: 'export function countLiveSessions() { return globalThis.__otLiveSessions ?? 0 }\n',
+      loader: 'js'
+    }))
+  }
+}
+const requireUpdater = async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ot-updater-bundle-'))
   bundleTmpDir = dir
-  const patched = join(dir, 'updater.cjs')
-  writeFileSync(
-    patched,
-    `${source}
-// harness: expose the inlined tray slot (see tests/updater-fallback.mjs)
-module.exports.__traySlot = { get: () => tray, set: (value) => { tray = value } }
-`,
-    'utf8'
-  )
-  return { module: require(patched), slot: require(patched).__traySlot }
+  const outfile = join(dir, 'updater.cjs')
+  await esbuild.build({
+    absWorkingDir: ROOT,
+    entryPoints: [join(ROOT, 'src/main/updater.ts')],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    loader: { '.png': 'text' },
+    alias: {
+      electron: './tests/electron-stub.cjs',
+      '@shared': './src/shared',
+      'electron-updater': './tests/electron-updater-stub.cjs'
+    },
+    plugins: [liveSessionsStub],
+    logLevel: 'warning'
+  })
+  const source = readFileSync(outfile, 'utf8')
+  const extras = []
+  if (/^var tray = null;$/m.test(source)) {
+    extras.push(
+      'module.exports.__traySlot = { get: () => tray, set: (value) => { tray = value } }'
+    )
+  }
+  if (/^var quitting = false;$/m.test(source)) {
+    extras.push(
+      'module.exports.__quittingSlot = { get: () => quitting, set: (value) => { quitting = value } }'
+    )
+  }
+  if (extras.length > 0) {
+    writeFileSync(
+      outfile,
+      `${source}\n// harness: expose inlined tray/quitting slots (see tests/updater-fallback.mjs)\n${extras.join('\n')}\n`,
+      'utf8'
+    )
+  }
+  const mod = require(outfile)
+  return { module: mod, slot: mod.__traySlot, quittingSlot: mod.__quittingSlot }
 }
 
-const { module: updater, slot: traySlot } = requireUpdater()
+const { module: updater, slot: traySlot, quittingSlot } = await requireUpdater()
 const { Ipc } = require('./.ipc-channels.cjs')
 
 /** Stand a tray up exactly as `initTray` would, using the stub's own class. */
@@ -151,6 +191,8 @@ const reset = () => {
   ctl.lastToken = undefined
   fetchImpl = undefined
   stub.__sessions.clear()
+  globalThis.__otLiveSessions = 0
+  if (quittingSlot) quittingSlot.set(false)
 }
 const okResponse = (body = '') => ({
   ok: true,
@@ -587,14 +629,65 @@ console.log('install')
 {
   reset()
   stub.__setPackaged(true)
-  await call(Ipc.UPDATE_INSTALL)
+  const result = await call(Ipc.UPDATE_INSTALL)
+  ok(result?.liveSessions === 0, 'a packaged build with no live sessions reports 0')
   ok(ctl.quitAndInstallCalls.length === 1, 'a packaged build calls quitAndInstall once')
+  ok(ctl.quitAndInstallCalls[0][0] === false, 'and is not silent')
   ok(ctl.quitAndInstallCalls[0][1] === true, 'and asks for a relaunch (isForceRunAfter)')
 
   reset()
   stub.__setPackaged(false)
-  await call(Ipc.UPDATE_INSTALL)
+  const devResult = await call(Ipc.UPDATE_INSTALL)
+  ok(devResult?.liveSessions === 0, 'a dev build still returns the live-session count')
   ok(ctl.quitAndInstallCalls.length === 0, 'a dev build does not call quitAndInstall')
+}
+
+console.log('install with live sessions requires confirmation')
+{
+  reset()
+  stub.__setPackaged(true)
+  globalThis.__otLiveSessions = 3
+  const first = await call(Ipc.UPDATE_INSTALL)
+  ok(first?.liveSessions === 3, `an unconfirmed install reports the N live sessions (got ${first?.liveSessions})`)
+  ok(ctl.quitAndInstallCalls.length === 0, 'an unconfirmed install does not call quitAndInstall')
+  if (quittingSlot) ok(quittingSlot.get() === false, 'and does not mark the tray quitting flag')
+
+  reset()
+  stub.__setPackaged(true)
+  globalThis.__otLiveSessions = 2
+  const falsyConfirmed = await call(Ipc.UPDATE_INSTALL, false)
+  ok(falsyConfirmed?.liveSessions === 2, 'confirmed=false is still treated as unconfirmed')
+  ok(ctl.quitAndInstallCalls.length === 0, 'confirmed=false never installs while sessions are live')
+  const nonBooleanConfirmed = await call(Ipc.UPDATE_INSTALL, 'true')
+  ok(nonBooleanConfirmed?.liveSessions === 2, 'a non-true confirmed value reports the live sessions')
+  ok(ctl.quitAndInstallCalls.length === 0, 'only a strict true confirmed value may install')
+
+  reset()
+  stub.__setPackaged(true)
+  globalThis.__otLiveSessions = 2
+  const confirmed = await call(Ipc.UPDATE_INSTALL, true)
+  ok(confirmed?.liveSessions === 2, 'a confirmed install reports the counted live sessions')
+  ok(ctl.quitAndInstallCalls.length === 1, 'confirmed=true calls quitAndInstall once')
+  ok(
+    ctl.quitAndInstallCalls[0][0] === false && ctl.quitAndInstallCalls[0][1] === true,
+    'confirmed=true calls quitAndInstall(false, true)'
+  )
+  if (quittingSlot) ok(quittingSlot.get() === true, 'confirmed=true marks the tray quitting flag first')
+
+  reset()
+  stub.__setPackaged(true)
+  globalThis.__otLiveSessions = 0
+  const direct = await call(Ipc.UPDATE_INSTALL, true)
+  ok(direct?.liveSessions === 0, '0 live sessions reports 0')
+  ok(ctl.quitAndInstallCalls.length === 1, '0 live sessions installs without needing confirmation')
+
+  reset()
+  stub.__setPackaged(false)
+  globalThis.__otLiveSessions = 4
+  const dev = await call(Ipc.UPDATE_INSTALL, true)
+  ok(dev?.liveSessions === 4, 'a dev build returns the live-session count even when confirmed')
+  ok(ctl.quitAndInstallCalls.length === 0, 'a dev build never installs, confirmed or not')
+  globalThis.__otLiveSessions = 0
 }
 
 // ---- 10. the schedule, auto-download, suppression, balloons ------------------

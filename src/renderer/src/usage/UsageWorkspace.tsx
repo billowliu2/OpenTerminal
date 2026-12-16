@@ -67,6 +67,16 @@ export function UsageWorkspace(): React.JSX.Element {
     void hydrate()
   }, [hydrate])
 
+  // "Agent settings…" in the new-terminal launcher switches the workspace to
+  // the usage mode and asks for the agents tab through one named window event:
+  // the launcher lives in the workspace tree and does not share state with
+  // this (always-mounted) workspace.
+  useEffect(() => {
+    const onOpenAgents = (): void => setTab('agents')
+    window.addEventListener('openterminal:usage:openAgents', onOpenAgents)
+    return () => window.removeEventListener('openterminal:usage:openAgents', onOpenAgents)
+  }, [])
+
   // The trends tab reads the same scan result, so the cached payload is loaded
   // with the workspace rather than only when the agents tab is opened first.
   // This only reads the cache; the scan itself stays with the card.

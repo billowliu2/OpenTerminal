@@ -15,6 +15,8 @@ import { pickAdapter } from './shellIntegration'
 import { loadSettings } from './settingsStore'
 import { statSync } from 'fs'
 import { normalizeExitCode, sessionExitLog, sessionTerminationLog, type SessionTerminationReason } from '../shared/sessionExit'
+import { LAUNCH_AGENTS, buildStartupCommand, type LaunchStartup } from '../shared/agentLaunch'
+import type { PtyStartup } from '../shared/ipc'
 
 // Re-export so the session-layer loopback bundle (tests/*-e2e.mjs) can drive the
 // M3 polling engine without importing src/main/sysinfo.ts separately.
@@ -243,6 +245,81 @@ function defaultShell(): string {
   }
 }
 
+const LAUNCH_AGENT_IDS = new Set<string>(LAUNCH_AGENTS.map((spec) => spec.id))
+/** A single argv token: 8KB covers the launcher's prompt ceiling, nothing else. */
+const MAX_STARTUP_ARG_LEN = 8192
+const MAX_STARTUP_ARGS = 128
+const MAX_STARTUP_EXECUTABLE_LEN = 4096
+const MAX_STARTUP_LABEL_LEN = 120
+// C0 controls (including CR/LF/ESC), DEL. A typed startup line must be one line.
+const STARTUP_CONTROL_RE = /[\x00-\x1f\x7f]/
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function invalidStartup(message: string): Error {
+  return new Error(`invalid startup request: ${message}`)
+}
+
+function validateStartupLabel(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw invalidStartup(`${field} must be a string`)
+  if (value.length > MAX_STARTUP_LABEL_LEN) throw invalidStartup(`${field} is too long`)
+  if (STARTUP_CONTROL_RE.test(value)) throw invalidStartup(`${field} contains control characters`)
+  return value
+}
+
+/**
+ * Validate the renderer-supplied structured startup. Only executable + argv
+ * cross the boundary; a raw shell command is never accepted.
+ */
+function validateStartup(raw: unknown): PtyStartup {
+  if (!isPlainObject(raw)) throw invalidStartup('startup must be an object')
+  const { executable, args, agentId, model, effort } = raw
+  if (typeof executable !== 'string') throw invalidStartup('executable must be a string')
+  if (executable.trim() === '') throw invalidStartup('executable is empty')
+  if (executable.length > MAX_STARTUP_EXECUTABLE_LEN) throw invalidStartup('executable is too long')
+  if (STARTUP_CONTROL_RE.test(executable)) throw invalidStartup('executable contains control characters')
+  if (!Array.isArray(args)) throw invalidStartup('args must be an array')
+  if (args.length > MAX_STARTUP_ARGS) throw invalidStartup('too many args')
+  const cleanArgs: string[] = []
+  for (const arg of args) {
+    if (typeof arg !== 'string') throw invalidStartup('every arg must be a string')
+    if (arg.length > MAX_STARTUP_ARG_LEN) throw invalidStartup('arg is too long')
+    if (STARTUP_CONTROL_RE.test(arg)) throw invalidStartup('arg contains control characters')
+    cleanArgs.push(arg)
+  }
+  let cleanAgentId: PtyStartup['agentId']
+  if (agentId !== undefined) {
+    if (typeof agentId !== 'string' || !LAUNCH_AGENT_IDS.has(agentId)) {
+      throw invalidStartup('unknown agentId')
+    }
+    cleanAgentId = agentId as PtyStartup['agentId']
+  }
+  const cleanModel = validateStartupLabel(model, 'model')
+  const cleanEffort = validateStartupLabel(effort, 'effort')
+  return {
+    executable,
+    args: cleanArgs,
+    ...(cleanAgentId !== undefined ? { agentId: cleanAgentId } : {}),
+    ...(cleanModel !== undefined ? { model: cleanModel } : {}),
+    ...(cleanEffort !== undefined ? { effort: cleanEffort } : {})
+  }
+}
+
+/** One-line diagnostic label; never carries args or prompts. */
+function startupLogLabel(value: string | undefined, fallback: string): string {
+  if (value === undefined || value === '') return fallback
+  const safe = value.replace(/[^A-Za-z0-9._:@/+-]/g, '_').slice(0, 64)
+  return safe || fallback
+}
+
+function describeStartupError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err)
+  return message.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200)
+}
+
 export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreateResult {
   const id = randomUUID()
   const shell = opts.shell ?? defaultShell()
@@ -287,9 +364,33 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
     }
   }
 
+  // Validate + build the startup line BEFORE spawning: a malformed request or
+  // one the shell cannot quote safely must fail without leaving a shell behind.
+  let startup: PtyStartup | undefined
+  let startupCommand: string | undefined
+  if (opts.startup !== undefined) {
+    startup = validateStartup(opts.startup)
+    try {
+      startupCommand = buildStartupCommand(
+        { executable: startup.executable, args: [...startup.args] } satisfies LaunchStartup,
+        shell,
+        process.platform
+      )
+    } catch (err) {
+      throw new Error(`invalid startup command: ${describeStartupError(err)}`)
+    }
+    if (typeof startupCommand !== 'string' || startupCommand === '' || /[\r\n]/.test(startupCommand)) {
+      throw new Error('invalid startup command: not a single line')
+    }
+  }
+
   const pty = spawn(shell, args, { name: 'xterm-256color', cols: 80, rows: 24, cwd, env })
   sessions.set(id, { kind: 'local', pty, owner })
   replayBuffers.set(id, '')
+
+  // Set when the startup write fails: the caller never receives `id`, so the
+  // exit of the killed shell must not broadcast a session nobody knows.
+  let startupAbandoned = false
 
   pty.onData((data) => {
     try {
@@ -302,6 +403,7 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
   })
 
   pty.onExit(({ exitCode, signal }) => {
+    if (startupAbandoned) return
     reportSessionEvent(sessionExitLog('local', id, exitCode, signal))
     try {
       const normalizedExitCode = normalizeExitCode(exitCode)
@@ -318,7 +420,38 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
     }
   })
 
+  if (startupCommand !== undefined && startup !== undefined) {
+    const agentLabel = startupLogLabel(startup.agentId, 'unknown')
+    const modelLabel = startupLogLabel(startup.model, '-')
+    const effortLabel = startupLogLabel(startup.effort, '-')
+    try {
+      pty.write(`${startupCommand}\r`)
+    } catch (err) {
+      startupAbandoned = true
+      sessions.delete(id)
+      replayBuffers.delete(id)
+      sshDecoders.delete(id)
+      try {
+        pty.kill()
+      } catch {
+        // best effort
+      }
+      reportSessionEvent(
+        `session startup agent=${agentLabel} model=${modelLabel} effort=${effortLabel} result=failed`
+      )
+      throw new Error(`startup write failed: ${describeStartupError(err)}`)
+    }
+    reportSessionEvent(
+      `session startup agent=${agentLabel} model=${modelLabel} effort=${effortLabel} result=ok`
+    )
+  }
+
   return { id, shell, cwd }
+}
+
+/** Live local + SSH sessions; in-flight SSH opens are not sessions yet. */
+export function countLiveSessions(): number {
+  return sessions.size
 }
 
 /**

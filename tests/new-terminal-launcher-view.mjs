@@ -1,0 +1,510 @@
+/**
+ * New-terminal launcher view model self-test.
+ *
+ * Loads the TypeScript source directly through Node's native type stripping —
+ * no bundle, no Electron, no network:
+ *
+ *   - all 46 launch agents are represented; detection rows keep all 46, missing
+ *     entries and malformed states become `unknown` (never `not-installed`);
+ *   - installed-first stable sorting, search filtering by id/label;
+ *   - P5 config model mapping for kimi (alias as `-m` value, no effort) and
+ *     opencode (`providerId/model.id`), plus minimax-code config-only;
+ *   - static seeds and "use CLI default model" fallback;
+ *   - initial selection priority (remembered > config default > static default >
+ *     CLI default), remembered-slot sanitising (never stores prompts);
+ *   - prompt validation by prompt mode (argv only; single line, ≤8 KB, no
+ *     control characters);
+ *   - the four workspace dictionaries: identical launcher key sets, no empty
+ *     strings.
+ *
+ * Run: node tests/new-terminal-launcher-view.mjs  (must exit 0)
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { LAUNCH_AGENTS, getLaunchAgent } from '../src/shared/agentLaunch.ts'
+import {
+  LAST_SELECTION_KEY,
+  USAGE_OPEN_AGENTS_EVENT,
+  buildAgentLaunchSelection,
+  buildModelChoices,
+  canLaunchRow,
+  effortOptionsForModel,
+  filterLaunchAgentRows,
+  loadRememberedSelections,
+  moveAgentSelection,
+  moveModelSelection,
+  p5AgentForLaunchAgent,
+  promptCheckForSpec,
+  promptErrorKey,
+  resolveInitialSelection,
+  rowsFromDetections,
+  sanitizeRememberedSelections,
+  saveRememberedSelections,
+  sortLaunchAgentRows,
+  updateRememberedSelection
+} from '../src/renderer/src/workspace/newTerminalLauncherView.ts'
+import zhCN from '../src/shared/i18n/dicts/zh-CN/workspace.ts'
+import zhTW from '../src/shared/i18n/dicts/zh-TW/workspace.ts'
+import en from '../src/shared/i18n/dicts/en/workspace.ts'
+import ja from '../src/shared/i18n/dicts/ja/workspace.ts'
+
+let failed = 0
+const ok = (cond, msg) => {
+  console.log(`  ${cond ? 'ok' : 'FAIL'}: ${msg}`)
+  if (!cond) failed += 1
+}
+const eq = (actual, expected, msg) => {
+  const same = JSON.stringify(actual) === JSON.stringify(expected)
+  ok(same, msg)
+  if (!same) console.log(`    actual:   ${JSON.stringify(actual)}\n    expected: ${JSON.stringify(expected)}`)
+}
+
+const spec = (id) => {
+  const found = getLaunchAgent(id)
+  if (!found) throw new Error(`missing spec ${id}`)
+  return found
+}
+
+/** Minimal in-memory Storage for the persisted-selection tests. */
+function fakeStorage() {
+  const map = new Map()
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value))
+  }
+}
+
+console.log('[catalogue] 46 agents + detection rows')
+{
+  eq(LAUNCH_AGENTS.length, 46, 'catalogue has exactly 46 agents')
+  eq(new Set(LAUNCH_AGENTS.map((s) => s.id)).size, 46, 'all agent ids are unique')
+  const rows = rowsFromDetections([])
+  eq(rows.length, 46, 'missing detection entries still produce 46 rows')
+  ok(rows.every((r) => r.state === 'unknown' && !r.installed), 'missing entries are unknown, not not-installed')
+  eq(rows.map((r) => r.spec.id), LAUNCH_AGENTS.map((s) => s.id), 'rows preserve catalogue order')
+
+  const detected = rowsFromDetections([
+    { id: 'kimi', state: 'installed', commandPath: '/usr/local/bin/kimi' },
+    { id: 'claude', state: 'not-installed' },
+    { id: 'codex', state: 'bogus' },
+    { id: 'not-a-real-agent', state: 'installed' }
+  ])
+  eq(detected.length, 46, 'unknown ids in the detection payload are ignored')
+  const kimi = detected.find((r) => r.spec.id === 'kimi')
+  eq(kimi.state, 'installed', 'installed detection is kept')
+  eq(kimi.commandPath, '/usr/local/bin/kimi', 'command path is kept')
+  ok(kimi.installed === true, 'installed flag follows state')
+  eq(detected.find((r) => r.spec.id === 'claude').state, 'not-installed', 'not-installed detection is kept')
+  eq(detected.find((r) => r.spec.id === 'codex').state, 'unknown', 'unknown state string degrades to unknown')
+  eq(detected.find((r) => r.spec.id === 'claude').installed, false, 'not-installed is not launchable')
+  ok(!canLaunchRow(undefined), 'canLaunchRow(undefined) is false')
+  ok(canLaunchRow(kimi) && !canLaunchRow(detected.find((r) => r.spec.id === 'claude')), 'canLaunchRow requires installed')
+
+  // Defect 3: an installed detection without a usable command path must never be launchable.
+  const pathless = rowsFromDetections([
+    { id: 'kimi', state: 'installed' },
+    { id: 'claude', state: 'installed', commandPath: '   ' },
+    { id: 'codex', state: 'installed', commandPath: '' }
+  ])
+  for (const id of ['kimi', 'claude', 'codex']) {
+    const row = pathless.find((r) => r.spec.id === id)
+    eq(row.state, 'unknown', `${id}: installed without commandPath degrades to unknown`)
+    eq(row.installed, false, `${id}: installed flag is false without a path`)
+    eq(row.commandPath, undefined, `${id}: blank commandPath is not kept`)
+    ok(!canLaunchRow(row), `${id}: canLaunchRow rejects a missing path`)
+    eq(buildAgentLaunchSelection({ row }), null, `${id}: buildAgentLaunchSelection refuses without a real path`)
+  }
+  const trimmedRow = rowsFromDetections([
+    { id: 'kimi', state: 'installed', commandPath: '  /opt/kimi  ' }
+  ]).find((r) => r.spec.id === 'kimi')
+  eq(trimmedRow.commandPath, '/opt/kimi', 'commandPath is trimmed before use')
+  eq(
+    buildAgentLaunchSelection({ row: trimmedRow }),
+    { agentId: 'kimi', commandPath: '/opt/kimi' },
+    'buildAgentLaunchSelection uses the trimmed path, never the command name'
+  )
+}
+
+console.log('[sorting + filtering] installed first, stable, searchable')
+{
+  const base = rowsFromDetections([
+    { id: 'kimi', state: 'installed', commandPath: 'kimi' },
+    { id: 'jcode', state: 'installed', commandPath: 'jcode' }
+  ])
+  const sorted = sortLaunchAgentRows(base)
+  eq(sorted[0].spec.id, 'kimi', 'installed agents move to the front in catalogue order')
+  eq(sorted[1].spec.id, 'jcode', 'second installed agent keeps relative order')
+  const rest = sorted.slice(2).map((r) => r.spec.id)
+  eq(rest.length, 44, 'remaining 44 non-installed agents follow')
+  eq(
+    rest,
+    LAUNCH_AGENTS.map((s) => s.id).filter((id) => id !== 'kimi' && id !== 'jcode'),
+    'non-installed agents keep the original relative order'
+  )
+  eq(filterLaunchAgentRows(sorted, '').length, 46, 'empty query returns all rows')
+  eq(
+    filterLaunchAgentRows(sorted, '  KI  ').map((r) => r.spec.id),
+    ['kimi', 'kilo', 'kiro'],
+    'case-insensitive substring match on id/label'
+  )
+  eq(filterLaunchAgentRows(sorted, 'minimax').map((r) => r.spec.id), ['minimax-code'], 'label search finds MiniMax Code')
+  eq(filterLaunchAgentRows(sorted, 'zzz-no-match'), [], 'no match returns an empty list')
+}
+
+console.log('[P5 mapping] agent id -> P5 config id')
+{
+  eq(p5AgentForLaunchAgent('kimi'), 'kimi', 'kimi maps to kimi config')
+  eq(p5AgentForLaunchAgent('opencode'), 'opencode', 'opencode maps to opencode config')
+  eq(p5AgentForLaunchAgent('minimax-code'), 'mcode', 'minimax-code maps to mcode config')
+  eq(p5AgentForLaunchAgent('opencode2'), null, 'opencode2 is not P5-driven')
+  eq(p5AgentForLaunchAgent('claude'), null, 'static agent is not P5-driven')
+}
+
+const kimiConfig = {
+  agent: 'kimi',
+  installed: true,
+  configPath: '/home/u/.kimi-code/config.toml',
+  revision: 'r1',
+  globals: { defaultModel: 'acme/kimi-k2', defaultProvider: 'acme' },
+  providers: [
+    {
+      id: 'acme',
+      name: 'Acme',
+      protocol: 'openai',
+      hasKey: true,
+      models: [
+        {
+          id: 'kimi-k2',
+          alias: 'acme/kimi-k2',
+          model: 'kimi-k2',
+          displayName: 'Kimi K2',
+          displayNameExplicit: true,
+          providerId: 'acme',
+          capabilities: [],
+          inputModalities: ['text'],
+          supportEfforts: ['low', 'high'],
+          thinkingMode: 'switchable'
+        },
+        {
+          id: 'kimi-k3',
+          alias: 'acme/kimi-k3',
+          model: 'kimi-k3',
+          displayName: 'Kimi K3',
+          displayNameExplicit: true,
+          providerId: 'acme',
+          capabilities: [],
+          inputModalities: ['text'],
+          supportEfforts: ['low'],
+          thinkingMode: 'switchable'
+        }
+      ]
+    }
+  ],
+  cliAvailable: true
+}
+
+const opencodeConfig = {
+  agent: 'opencode',
+  installed: true,
+  configPath: '/home/u/.config/opencode/opencode.json',
+  revision: 'r2',
+  globals: { defaultModel: 'acme/gpt-5.5' },
+  providers: [
+    {
+      id: 'acme',
+      name: 'Acme',
+      protocol: 'openai',
+      hasKey: true,
+      models: [
+        {
+          id: 'gpt-5.5',
+          alias: 'gpt-5.5',
+          model: 'gpt-5.5',
+          displayName: 'GPT-5.5',
+          displayNameExplicit: true,
+          providerId: 'acme',
+          capabilities: [],
+          inputModalities: ['text'],
+          supportEfforts: ['high', 'low'],
+          thinkingMode: 'switchable'
+        },
+        {
+          id: 'deepseek/v4',
+          alias: 'deepseek/v4',
+          model: 'deepseek/v4',
+          displayName: 'DeepSeek V4',
+          displayNameExplicit: false,
+          providerId: 'acme',
+          capabilities: [],
+          inputModalities: ['text'],
+          supportEfforts: [],
+          thinkingMode: 'unknown'
+        }
+      ]
+    }
+  ],
+  cliAvailable: true
+}
+
+console.log('[P5 models] kimi')
+{
+  const choices = buildModelChoices(spec('kimi'), kimiConfig)
+  eq(choices.source, 'p5-config', 'kimi models come from P5 config')
+  eq(choices.models.map((m) => m.id), ['acme/kimi-k2', 'acme/kimi-k3'], 'kimi model ids are config aliases (the -m value)')
+  eq(choices.models[0].label, 'Kimi K2', 'display name is used as label')
+  eq(choices.models[0].efforts, [], 'kimi carries no efforts')
+  eq(choices.defaultModel, 'acme/kimi-k2', 'config default_model preselects the matching alias')
+  eq(choices.showEffort, false, 'kimi never shows an effort row')
+  eq(choices.selectable, true, 'kimi model selection is enabled')
+  eq(effortOptionsForModel(choices, 'acme/kimi-k2'), [], 'no effort options even when the model declares supportEfforts')
+  const initial = resolveInitialSelection(choices, undefined)
+  eq(initial, { model: 'acme/kimi-k2' }, 'initial selection prefers the config default model')
+  eq(resolveInitialSelection(choices, { model: 'acme/kimi-k3' }), { model: 'acme/kimi-k3' }, 'remembered model wins over config default')
+  eq(resolveInitialSelection(choices, { model: '' }), {}, 'remembered empty model means CLI default')
+  eq(resolveInitialSelection(choices, { model: 'ghost/model' }), { model: 'acme/kimi-k2' }, 'stale remembered model falls back to config default')
+
+  const failedRead = buildModelChoices(spec('kimi'), null)
+  eq(failedRead.source, 'none', 'failed config read with empty static seeds falls back to no model list')
+  eq(failedRead.models, [], 'kimi failed read has no fabricated models')
+  eq(failedRead.selectable, false, 'no model list means nothing to pick')
+  eq(failedRead.showEffort, false, 'failed read still never shows effort')
+}
+
+console.log('[P5 models] opencode')
+{
+  const choices = buildModelChoices(spec('opencode'), opencodeConfig)
+  eq(choices.source, 'p5-config', 'opencode models come from P5 config')
+  eq(choices.models.map((m) => m.id), ['acme/gpt-5.5', 'acme/deepseek/v4'], 'opencode model ids are providerId/model.id')
+  eq(resolveInitialSelection(choices, { model: 'acme/gpt-5.5' }), { model: 'acme/gpt-5.5' }, 'opencode default model resolves')
+  eq(choices.showEffort, false, 'opencode never shows an effort row')
+  eq(effortOptionsForModel(choices, 'acme/gpt-5.5'), [], 'opencode effort options stay empty (variant lives in config)')
+  eq(resolveInitialSelection(choices, undefined), { model: 'acme/gpt-5.5' }, 'opencode initial selection uses config default')
+  eq(resolveInitialSelection(choices, { model: 'acme/deepseek/v4' }), { model: 'acme/deepseek/v4' }, 'opencode remembered model wins')
+
+  const failedRead = buildModelChoices(spec('opencode'), null)
+  eq(failedRead.source, 'none', 'opencode failed config read has no models')
+  eq(failedRead.selectable, false, 'opencode failed read offers the CLI default model')
+}
+
+console.log('[P5 models] minimax-code (mcode): config-only')
+{
+  const mcodeConfig = {
+    ...kimiConfig,
+    agent: 'mcode',
+    globals: { defaultModel: 'custom_provider:acme/kimi-k2', defaultModelVariant: 'high' }
+  }
+  const choices = buildModelChoices(spec('minimax-code'), mcodeConfig)
+  ok(choices.configOnly, 'mcode is config-only (no model/effort argv)')
+  eq(choices.selectable, false, 'mcode never offers model selection')
+  eq(choices.models, [], 'mcode exposes no selectable models')
+  eq(choices.configDefault, 'acme/kimi-k2', 'custom_provider prefix is stripped for display')
+  eq(choices.configVariant, 'high', 'config variant is shown read-only')
+  eq(choices.showEffort, false, 'mcode never shows effort selection')
+  eq(resolveInitialSelection(choices, { model: 'ignored' }), {}, 'config-only agent never resolves a model')
+  const failedRead = buildModelChoices(spec('minimax-code'), null)
+  ok(failedRead.configOnly && failedRead.models.length === 0, 'mcode without config still does not fabricate choices')
+  eq(failedRead.configDefault, undefined, 'no config default when the read failed')
+}
+
+console.log('[static + none] models, defaults, effort rows')
+{
+  const claude = buildModelChoices(spec('claude'), null)
+  eq(claude.source, 'static', 'claude uses static seeds')
+  eq(claude.models.map((m) => m.id), ['fable', 'opus', 'sonnet', 'haiku'], 'static models are preserved')
+  eq(claude.defaultModel, 'sonnet', 'static seed default model')
+  eq(claude.showEffort, true, 'claude shows an effort row when a model has efforts')
+  const initial = resolveInitialSelection(claude, undefined)
+  eq(initial, { model: 'sonnet' }, 'static default model preselects the seed default')
+  eq(effortOptionsForModel(claude, 'haiku'), [], 'haiku has no effort options')
+  eq(effortOptionsForModel(claude, 'sonnet'), ['low', 'medium', 'high', 'xhigh', 'max'], 'sonnet effort options follow the seed')
+  eq(resolveInitialSelection(claude, { model: 'opus', effort: 'high' }), { model: 'opus', effort: 'high' }, 'remembered model and effort win')
+  eq(resolveInitialSelection(claude, { model: 'opus', effort: 'bogus' }), { model: 'opus' }, 'unknown remembered effort is dropped')
+  eq(moveModelSelection(claude.models, 'fable', 1), 'opus', 'arrow down moves to the next model')
+  eq(moveModelSelection(claude.models, 'fable', -1), 'haiku', 'arrow up wraps around')
+  eq(moveModelSelection(claude.models, undefined, 1), 'fable', 'arrow down with no selection picks the first model')
+  eq(moveModelSelection([], undefined, 1), undefined, 'empty model list is a no-op')
+
+  const codex = buildModelChoices(spec('codex'), null)
+  eq(effortOptionsForModel(codex, 'gpt-5.6-sol'), ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], 'codex ultra efforts keep their order')
+  eq(effortOptionsForModel(codex, 'gpt-5.6-luna').includes('ultra'), false, 'codex luna does not get ultra')
+
+  const pi = buildModelChoices(spec('pi'), null)
+  eq(pi.models, [], 'pi has no static model list')
+  eq(pi.selectable, false, 'pi falls back to CLI default')
+  eq(pi.showEffort, false, 'pi hides effort when no model is listed')
+
+  const gemini = buildModelChoices(spec('gemini'), null)
+  eq(gemini.showEffort, false, 'gemini has no effort arg')
+  eq(gemini.defaultModel, undefined, 'gemini has no static default model')
+  eq(resolveInitialSelection(gemini, undefined), {}, 'no default model means no model argument')
+
+  const kimiDefault = resolveInitialSelection(buildModelChoices(spec('kimi'), null), undefined)
+  eq(kimiDefault, {}, 'kimi without config launches with CLI default model')
+
+  const openclaw = buildModelChoices(spec('openclaw'), null)
+  eq(openclaw.models.length, 0, 'agents with no model source fabricate nothing')
+}
+
+console.log('[remembered selections] sanitise + persist without prompts')
+{
+  eq(LAST_SELECTION_KEY, 'ot.newTerminal.lastSelection', 'localStorage slot matches the contract')
+  const cleaned = sanitizeRememberedSelections({
+    kimi: { model: 'acme/kimi-k2', effort: '', prompt: 'secret' },
+    claude: { model: 'opus', effort: 'high' },
+    'not-an-agent': { model: 'x' },
+    codex: { prompt: 'only-prompt' },
+    junk: 42
+  })
+  eq(cleaned, { kimi: { model: 'acme/kimi-k2' }, claude: { model: 'opus', effort: 'high' } }, 'only valid agent ids and model/effort survive')
+  ok(!JSON.stringify(cleaned).includes('secret') && !JSON.stringify(cleaned).includes('prompt'), 'prompts are never stored')
+
+  const storage = fakeStorage()
+  saveRememberedSelections(
+    { claude: { model: 'opus', effort: 'high' }, kimi: { model: 'acme/kimi-k2' } },
+    storage
+  )
+  const storedRaw = storage.getItem(LAST_SELECTION_KEY)
+  ok(typeof storedRaw === 'string' && storedRaw.includes('acme/kimi-k2'), 'selection is written under the contract key')
+  eq(loadRememberedSelections(storage), {
+    claude: { model: 'opus', effort: 'high' },
+    kimi: { model: 'acme/kimi-k2' }
+  }, 'persisted selection round-trips')
+  storage.setItem(LAST_SELECTION_KEY, '{broken json')
+  eq(loadRememberedSelections(storage), {}, 'corrupt JSON falls back to an empty map')
+  eq(loadRememberedSelections(null), {}, 'missing storage yields an empty map')
+
+  const next = updateRememberedSelection({ claude: { model: 'opus' } }, 'codex', {
+    model: 'gpt-5.5',
+    effort: 'high'
+  })
+  eq(next.codex, { model: 'gpt-5.5', effort: 'high' }, 'update adds a new agent entry')
+  eq(next.claude, { model: 'opus' }, 'update preserves other agents')
+  const cleared = updateRememberedSelection(next, 'codex', { model: '' })
+  eq(cleared.codex, { model: '' }, 'explicit empty model is remembered as CLI default')
+}
+
+console.log('[selection] buildAgentLaunchSelection + prompt validation')
+{
+  const argvSpec = spec('claude')
+  const installedRow = {
+    spec: argvSpec,
+    state: 'installed',
+    installed: true,
+    commandPath: '/usr/local/bin/claude'
+  }
+  eq(
+    buildAgentLaunchSelection({ row: installedRow, model: 'opus', effort: 'high', prompt: 'fix bug' }),
+    { agentId: 'claude', commandPath: '/usr/local/bin/claude', model: 'opus', effort: 'high', prompt: 'fix bug' },
+    'selection carries agent, command path, model, effort and prompt'
+  )
+  eq(
+    buildAgentLaunchSelection({ row: { ...installedRow, state: 'not-installed', installed: false } }),
+    null,
+    'not-installed row cannot be launched'
+  )
+  eq(
+    buildAgentLaunchSelection({ row: { ...installedRow, state: 'unknown', installed: false, commandPath: undefined } }),
+    null,
+    'unknown row cannot be launched'
+  )
+  eq(
+    buildAgentLaunchSelection({ row: installedRow, prompt: 'line1\nline2' }),
+    null,
+    'multiline prompt rejects launch'
+  )
+
+  const kimiRow = { spec: spec('kimi'), state: 'installed', installed: true, commandPath: 'kimi' }
+  const kimiSelection = buildAgentLaunchSelection({ row: kimiRow, model: 'acme/kimi-k2', prompt: 'hello' })
+  eq(kimiSelection, { agentId: 'kimi', commandPath: 'kimi', model: 'acme/kimi-k2' }, 'kimi never carries a prompt (promptMode after-start)')
+  const kimiPrompt = promptCheckForSpec(spec('kimi'), 'line1\nline2')
+  eq(kimiPrompt.ok, true, 'after-start specs skip prompt validation (input is hidden)')
+
+  const mcodeRow = { spec: spec('minimax-code'), state: 'installed', installed: true, commandPath: 'mcode' }
+  eq(
+    buildAgentLaunchSelection({ row: mcodeRow, model: 'ignored', effort: 'high' }),
+    { agentId: 'minimax-code', commandPath: 'mcode' },
+    'mcode drops model/effort for its config-only CLI'
+  )
+
+  const tooLong = 'x'.repeat(8193)
+  eq(promptCheckForSpec(argvSpec, tooLong).ok, false, 'over 8 KB prompt is rejected')
+  eq(promptCheckForSpec(argvSpec, 'x'.repeat(8192)).ok, true, '8 KB prompt is accepted')
+  eq(promptCheckForSpec(argvSpec, 'a\x1bb').ok, false, 'ESC/control characters are rejected')
+  eq(promptCheckForSpec(argvSpec, 'a\x7fb').ok, false, 'DEL is rejected')
+  eq(promptCheckForSpec(argvSpec, 'ok').ok, true, 'plain single-line prompt passes')
+  eq(promptErrorKey({ ok: false, reason: 'multiline' }), 'workspace.launcher.promptMultiline', 'multiline error maps to a dictionary key')
+  eq(promptErrorKey({ ok: false, reason: 'too-long' }), 'workspace.launcher.promptTooLong', 'too-long error maps to a dictionary key')
+  eq(promptErrorKey({ ok: false, reason: 'control-characters' }), 'workspace.launcher.promptControl', 'control error maps to a dictionary key')
+  eq(promptErrorKey({ ok: true }), null, 'valid prompt has no error key')
+
+  const rows = sortLaunchAgentRows(rowsFromDetections([
+    { id: 'claude', state: 'installed', commandPath: 'claude' },
+    { id: 'codex', state: 'installed', commandPath: 'codex' }
+  ]))
+  const first = rows.findIndex((r) => r.spec.id === 'codex')
+  const up = moveAgentSelection(rows, first, -1)
+  eq(rows[up].spec.id, 'claude', 'arrow up moves between installed agents')
+  const down = moveAgentSelection(rows, up, 1)
+  eq(rows[down].spec.id, 'codex', 'arrow down moves between installed agents')
+  eq(moveAgentSelection([{ spec: spec('claude'), state: 'unknown', installed: false }], -1, 1), -1, 'no installed agents is a no-op')
+  eq(USAGE_OPEN_AGENTS_EVENT, 'openterminal:usage:openAgents', 'settings event name is stable')
+}
+
+console.log('[i18n] four dictionaries: identical launcher keys, no empty strings')
+{
+  const DICTS = { 'zh-CN': zhCN, 'zh-TW': zhTW, en, ja }
+  const launcherKeys = (dict) =>
+    Object.keys(dict)
+      .filter((key) => key.startsWith('workspace.launcher.'))
+      .sort()
+  const base = launcherKeys(zhCN)
+  ok(base.length >= 30, `zh-CN defines the launcher section (${base.length} keys)`)
+  for (const [lang, dict] of Object.entries(DICTS)) {
+    const keys = launcherKeys(dict)
+    eq(keys, base, `${lang} has the same workspace.launcher.* key set`)
+    const empty = keys.filter((key) => (dict[key] ?? '').trim() === '')
+    eq(empty, [], `${lang} has no empty launcher strings`)
+  }
+  // Every key referenced by the launcher component / view model exists in zh-CN.
+  const referenced = [
+    'title', 'blank', 'blankHint', 'blankDesc', 'blankShortcut', 'searchAgents',
+    'searchModels', 'noAgents', 'noModels', 'useDefaultModel', 'effort', 'effortDefault',
+    'effortOff', 'prompt', 'promptPlaceholder', 'promptHint', 'promptMultiline', 'promptTooLong',
+    'promptControl', 'promptUnsupported', 'launch', 'launchFailed', 'installed', 'notInstalled',
+    'notInstalledHint', 'detecting', 'unknown', 'unknownHint', 'detectFailed', 'retry', 'settings',
+    'modelLabel', 'loadingConfig', 'configDefault', 'configHint'
+  ].map((name) => `workspace.launcher.${name}`)
+  const missing = referenced.filter((key) => !(key in zhCN))
+  eq(missing, [], 'every referenced launcher key exists in zh-CN')
+  // Brand names are not translated: labels stay as-is across dictionaries (checked
+  // through the shared catalogue, which the dictionaries never duplicate).
+  ok(LAUNCH_AGENTS.every((agent) => !(`workspace.launcher.agent.${agent.id}` in zhCN)), 'agent labels come from the shared catalogue, not dictionaries')
+}
+
+console.log('[keyboard] Enter on a button is left to the browser, never the global launch')
+{
+  // Defect 1: the launcher container's keydown handler reads its own source and
+  // asserts the Enter branch defers to native button clicks while inputs still
+  // launch. A structural guard because the handler lives inside a React component.
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'src/renderer/src/workspace/NewTerminalLauncher.tsx'),
+    'utf8'
+  )
+  ok(source.includes("target.closest('button')"), 'keydown handler tests target.closest(\'button\')')
+  const enterBlock = source.slice(source.indexOf("event.key === 'Enter' && !event.shiftKey"), source.indexOf('ArrowDown'))
+  ok(enterBlock.includes('if (onButton) return'), 'Enter path returns early for button targets before preventDefault')
+  ok(
+    enterBlock.indexOf('if (onButton) return') < enterBlock.indexOf('event.preventDefault()'),
+    'button guard precedes global preventDefault/launch'
+  )
+  const ctrlBlock = source.slice(source.indexOf("event.key === 'Enter' && event.ctrlKey"), source.indexOf("event.key === 'Escape'"))
+  ok(ctrlBlock.includes('launchBlank()') && !ctrlBlock.includes('onButton'), 'Ctrl+Enter stays a direct blank launch, independent of button focus')
+  ok(source.includes("event.key === 'Escape'"), 'Escape handling remains')
+}
+
+if (failed > 0) {
+  console.error(`\n[new-terminal-launcher-view] ${failed} check(s) FAILED`)
+  process.exit(1)
+}
+console.log('\n[new-terminal-launcher-view] ALL CHECKS PASSED')

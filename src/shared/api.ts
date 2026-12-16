@@ -1,4 +1,5 @@
 import type {
+  AgentLaunchDetection,
   AppInfo,
   LayoutMeta,
   PtyCreateOptions,
@@ -10,7 +11,7 @@ import type {
   SessionStateResult
 } from './ipc'
 import type { AppSettings } from './settings'
-import type { ReleaseNote, UpdateState } from './ipc'
+import type { ReleaseNote, UpdateInstallResult, UpdateState } from './ipc'
 import type { LockOperationResult, LockPasswordInput, LockSettingsState } from './ipc'
 import type { RuleValidationReport, RuleValidationRequest, RuleValidationState } from './ipc'
 import type {
@@ -273,6 +274,10 @@ export interface AppApi {
   /** Drop one manually pasted credential and its cached reading */
   usageSubscriptionsClearCredential(cardKey: string): Promise<void>
 
+  // ---- new-terminal launcher (CLI detection) ----
+  /** probe every launch agent; `force` bypasses the 45s in-process cache */
+  detectAgentLaunch(force?: boolean): Promise<AgentLaunchDetection[]>
+
   // ---- agent configuration (P5: local coding agents' provider setup) ----
   /** read one agent's config; masked previews only, never plaintext credentials */
   agentConfigRead(agent: AgentId): Promise<AgentConfigPayload>
@@ -315,7 +320,12 @@ export interface AppApi {
   /** read the updater's current state without triggering a network check */
   getUpdateState(): Promise<UpdateState>
   updateDownload(): Promise<void>
-  updateInstall(): Promise<void>
+  /**
+   * Install a downloaded update. Resolves with the live-session count that the
+   * install interrupts; when sessions are alive and `confirmed` is not true the
+   * updater does not quit (the renderer asks first, then calls again).
+   */
+  updateInstall(confirmed?: boolean): Promise<UpdateInstallResult>
   updateChangelog(): Promise<ReleaseNote[]>
   onUpdateState(cb: (s: UpdateState) => void): () => void
 

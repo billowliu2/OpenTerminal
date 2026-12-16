@@ -201,6 +201,9 @@ const api: AppApi = {
   usageSubscriptionsClearCredential: (cardKey: string) =>
     ipcRenderer.invoke(Ipc.USAGE_SUBSCRIPTIONS_CLEAR_CREDENTIAL, cardKey),
 
+  detectAgentLaunch: (force?: boolean) =>
+    ipcRenderer.invoke(Ipc.AGENT_LAUNCH_DETECT, force),
+
   agentConfigRead: (agent: AgentId) => ipcRenderer.invoke(Ipc.AGENT_CONFIG_READ, agent),
   agentConfigReveal: (agent: AgentId, providerId: string) =>
     ipcRenderer.invoke(Ipc.AGENT_CONFIG_REVEAL, agent, providerId),
@@ -232,7 +235,7 @@ const api: AppApi = {
   updateCheck: () => ipcRenderer.invoke(Ipc.UPDATE_CHECK),
   getUpdateState: () => ipcRenderer.invoke(Ipc.UPDATE_STATE_GET),
   updateDownload: () => ipcRenderer.invoke(Ipc.UPDATE_DOWNLOAD),
-  updateInstall: () => ipcRenderer.invoke(Ipc.UPDATE_INSTALL),
+  updateInstall: (confirmed?: boolean) => ipcRenderer.invoke(Ipc.UPDATE_INSTALL, confirmed),
   updateChangelog: () => ipcRenderer.invoke(Ipc.UPDATE_CHANGELOG),
   onUpdateState: (cb: (s: UpdateState) => void) => {
     const listener = (_: unknown, s: UpdateState): void => cb(s)

@@ -366,7 +366,11 @@ const settings: Record<string, string> = {
   'settings.about.check': '检查更新',
   'settings.about.checkingButton': '检查中',
   'settings.about.changelog': '更新日志',
-  'settings.about.changelogEmpty': '暂无更新日志'
+  'settings.about.changelogEmpty': '暂无更新日志',
+  'settings.about.installConfirmTitle': '仍有会话正在运行',
+  'settings.about.installConfirmContent': '更新会中断 {count} 个正在运行的会话，继续？',
+  'settings.about.installAnyway': '仍要安装',
+  'settings.about.installFailed': '安装更新失败：{message}'
 }
 
 export default settings

@@ -380,7 +380,11 @@ const settings: Record<string, string> = {
   'settings.about.check': '更新を確認',
   'settings.about.checkingButton': '確認中',
   'settings.about.changelog': '更新履歴',
-  'settings.about.changelogEmpty': '更新履歴はありません'
+  'settings.about.changelogEmpty': '更新履歴はありません',
+  'settings.about.installConfirmTitle': '実行中のセッションがあります',
+  'settings.about.installConfirmContent': '更新すると実行中の {count} 個のセッションが中断されます。続行しますか？',
+  'settings.about.installAnyway': 'このままインストール',
+  'settings.about.installFailed': '更新のインストールに失敗しました：{message}'
 }
 
 export default settings

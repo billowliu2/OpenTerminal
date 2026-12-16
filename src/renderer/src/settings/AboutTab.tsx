@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Progress, Switch, Tag } from 'antd'
+import { App, Button, Progress, Switch, Tag } from 'antd'
 import { DEFAULT_LANGUAGE, t, type Language } from '@shared/i18n'
 import type { AppInfo, ReleaseNote, UpdateState, UpdateStatus } from '@shared/ipc'
 import { useSettingsStore } from './store'
@@ -55,11 +55,19 @@ function notesFor(language: Language): ReleaseNote[] {
     .sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }))
 }
 
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) return error.message
+  if (typeof error === 'string' && error.trim().length > 0) return error
+  return String(error)
+}
+
 /** 关于页：版本信息 + 更新检查/下载/安装 + 更新日志（内置多语言 CHANGELOG 优先，网络兜底）。 */
 export function AboutTab(): React.JSX.Element {
   const [version, setVersion] = useState('')
   const [state, setState] = useState<UpdateState | null>(null)
   const [notes, setNotes] = useState<ReleaseNote[]>([])
+  const [installing, setInstalling] = useState(false)
+  const { message, modal } = App.useApp()
   const updateSystem = useSettingsStore((s) => s.updateSystem)
   const autoCheck = useSettingsStore((s) => s.settings.system.autoCheckUpdate !== false)
   const language = useSettingsStore((s) => s.settings.system.language ?? DEFAULT_LANGUAGE)
@@ -91,6 +99,28 @@ export function AboutTab(): React.JSX.Element {
       ? 'settings.about.statusDownloadedAuto'
       : STATUS_TEXT[status]
   const statusText = t(statusKey) + (state?.version ? ` v${state.version}` : '')
+
+  const handleInstall = async (confirmed = false): Promise<void> => {
+    if (installing) return
+    setInstalling(true)
+    try {
+      const result = await window.api.updateInstall(confirmed)
+      if (!confirmed && result.liveSessions > 0) {
+        modal.confirm({
+          title: t('settings.about.installConfirmTitle'),
+          content: t('settings.about.installConfirmContent', { count: result.liveSessions }),
+          okText: t('settings.about.installAnyway'),
+          okButtonProps: { danger: true },
+          cancelText: t('common.cancel'),
+          onOk: () => handleInstall(true)
+        })
+      }
+    } catch (error) {
+      message.error(t('settings.about.installFailed', { message: errorText(error) }))
+    } finally {
+      setInstalling(false)
+    }
+  }
 
   return (
     <div className="about-tab">
@@ -124,7 +154,7 @@ export function AboutTab(): React.JSX.Element {
           </Button>
         )}
         {status === 'downloaded' && (
-          <Button type="primary" onClick={() => void window.api.updateInstall()}>
+          <Button type="primary" loading={installing} onClick={() => void handleInstall()}>
             {t('settings.about.install')}
           </Button>
         )}

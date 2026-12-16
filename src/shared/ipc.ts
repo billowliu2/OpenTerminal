@@ -4,6 +4,7 @@
  */
 
 import type { RuleRunState } from './ruleValidation'
+import type { LaunchAgentId, LaunchStartup } from './agentLaunch'
 
 /** The host-key prompt's lifetime. The main process stops broadcasting after
  *  this, and the renderer sweeps the queue on the same clock — the two MUST
@@ -165,6 +166,10 @@ export const Ipc = {
   /** drop one manually pasted credential and its cached reading */
   USAGE_SUBSCRIPTIONS_CLEAR_CREDENTIAL: 'usage:subscriptions:clearCredential',
 
+  // ---- new-terminal launcher (structured startup + CLI detection) ----
+  /** renderer -> main: probe every launch agent (force bypasses the cache) */
+  AGENT_LAUNCH_DETECT: 'agentLaunch:detect',
+
   // ---- agent configuration (P5: read/edit the local coding agents' provider setup) ----
   /** renderer -> main: read one agent's config file (never carries plaintext keys) */
   AGENT_CONFIG_READ: 'agentConfig:read',
@@ -251,6 +256,24 @@ export interface LockOperationResult {
   error?: LockOperationError
 }
 
+export type AgentLaunchState = 'installed' | 'not-installed' | 'unknown'
+
+export interface AgentLaunchDetection {
+  id: LaunchAgentId
+  state: AgentLaunchState
+  /** absolute path of the resolved executable when state is 'installed' */
+  commandPath?: string
+  /** single-line, sanitized probe failure when state is 'unknown' */
+  error?: string
+}
+
+/** Structured startup request: executable + argv only, never a raw shell line. */
+export interface PtyStartup extends LaunchStartup {
+  agentId?: LaunchAgentId
+  model?: string
+  effort?: string
+}
+
 export interface PtyCreateOptions {
   cwd?: string
   /** executable; omit for platform default shell */
@@ -258,6 +281,8 @@ export interface PtyCreateOptions {
   /** extra argv for the shell (shell-integration adapters use this) */
   shellArgs?: string[]
   env?: Record<string, string>
+  /** typed into the spawned shell once the PTY is registered */
+  startup?: PtyStartup
 }
 
 export interface PtyCreateResult {
@@ -416,6 +441,11 @@ export interface UpdateState {
   scheduled?: boolean
   /** the in-flight/completed download was started by the auto-download setting */
   auto?: boolean
+}
+
+export interface UpdateInstallResult {
+  /** live local + SSH sessions that installing would terminate */
+  liveSessions: number
 }
 
 export interface ReleaseNote {
