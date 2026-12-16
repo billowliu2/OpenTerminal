@@ -1,5 +1,13 @@
 # OpenTerminal Changelog
 
+## v1.0.39 - 2026-12-16
+
+Hotfix for v1.0.38, fixing the provider icons on the Plans page.
+
+### Fixed: missing provider icons in the Plans page "Add Account" menu
+- Symptom: clicking "Add Account" on the Plans page showed letter tiles (G / K / M / N) instead of provider icons
+- Fix: the menu now shows the brand icons for each provider, matching the Accounts page
+
 ## v1.0.38 - 2026-12-16
 
 This release adds 7 new themes with real card previews, and fixes highlights repainting colours chosen by the program itself.
