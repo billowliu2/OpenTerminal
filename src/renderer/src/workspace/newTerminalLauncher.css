@@ -1,14 +1,76 @@
-/* New-terminal launcher (double-column modal). Every colour goes through an
-   --ot-* semantic variable with a dark-theme literal fallback; raw colour
-   literals outside var() are forbidden (tests/css-theme-vars.mjs). */
+/* New-terminal launcher (anchored, non-modal double-column panel). Every colour
+   goes through an --ot-* / --chrome-* variable with a dark-theme literal
+   fallback; raw colour literals outside var() are forbidden
+   (tests/css-theme-vars.mjs). */
+
+/* Fixed, anchored to the trigger rect (inline left/top/width/height). Sits
+   above the workspace rail (960) and below the lock overlay (4000). */
+.nt-launcher-panel {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
+  border-radius: 10px;
+  background: var(--chrome-bg, #181818);
+  box-shadow: 0 12px 32px var(--ot-shadow, rgba(0, 0, 0, 0.45));
+  box-sizing: border-box;
+  /* Never treat the panel as part of the draggable window title bar when it
+     happens to overlap it. */
+  -webkit-app-region: no-drag;
+}
+
+.nt-launcher-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
+  background: var(--ot-surface, rgba(255, 255, 255, 0.05));
+}
+
+.nt-launcher-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ot-text, #cccccc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nt-launcher-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ot-text-muted, #8a8a8a);
+  cursor: pointer;
+}
+
+.nt-launcher-close:hover {
+  color: var(--ot-text, #cccccc);
+  background: var(--ot-hover, rgba(255, 255, 255, 0.08));
+}
 
 .nt-launcher {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  height: 420px;
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
-  border-top: 1px solid var(--ot-border, rgba(255, 255, 255, 0.16));
 }
 
 /* ---- left rail ---------------------------------------------------------- */
@@ -462,7 +524,6 @@
   .nt-launcher {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 160px minmax(0, 1fr);
-    height: 520px;
   }
 
   .nt-launcher-rail {

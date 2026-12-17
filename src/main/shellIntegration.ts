@@ -59,7 +59,11 @@ const POWERSHELL_ADAPTER: ShellAdapter = {
       '  Write-Host -NoNewline "$esc]7;file://$env:COMPUTERNAME/$($p -replace \'\\\\\',\'/\')$bel"',
       '  if ($global:__otPrompt) { & $global:__otPrompt } else { "PS $p> " }',
       '}'
-    ].join(' ')
+      // The lines are statements of one script: they need a statement
+      // separator. Joined with a space, PowerShell reads the whole thing as
+      // one broken expression and refuses to parse it (the shell then only
+      // shows a parser error instead of the OSC 7 prompt).
+    ].join('\n')
   ]
 }
 

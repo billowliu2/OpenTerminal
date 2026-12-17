@@ -5,9 +5,13 @@
  * aliased to tests/electron-stub.cjs, node-pty/ssh2 external) against a real
  * shell on Windows and against an instrumented fake pty for the failure paths:
  *
- *   - spawn a shell, register session, write the structured startup command,
- *     and confirm its output lands in the replay buffer (the marker line);
+ *   - spawn a shell, register session, run the structured startup command and
+ *     confirm its output lands in the replay buffer (the marker line);
  *   - the shell stays alive after the startup command finishes (live session);
+ *   - on Windows the default shells (PowerShell/pwsh, cmd) run the startup as
+ *     part of their own argv (-Command / /K) and nothing is typed into the
+ *     PTY; with shell integration on, the startup joins the hook's command;
+ *   - an explicit `shellArgs` keeps the typed path;
  *   - an invalid `startup` payload is rejected BEFORE spawn (no session, no spawn);
  *   - a throwing `pty.write` kills the pty, clears the session/replay state,
  *     throws to the caller and emits no PTY_EXIT for the abandoned id;
@@ -15,7 +19,7 @@
  *
  * Run: node tests/agent-startup.mjs   (must exit 0)
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { createRequire, _initPaths } from 'node:module'
@@ -82,10 +86,11 @@ console.log('structured startup: shell stays alive, output reaches replay')
 if (process.platform === 'win32') {
   const marker = `OT_STARTUP_MARKER_${Date.now()}`
   const before = ptyLayer.countLiveSessions()
+  // No shellArgs: the default shell invocation is used, so the startup runs
+  // through the shell's own argv and the PowerShell profile is loaded.
   const result = ptyLayer.createPty({
     cwd: userData,
     shell: 'powershell.exe',
-    shellArgs: ['-NoLogo', '-NoProfile'],
     startup: {
       executable: 'cmd.exe',
       args: ['/c', `echo ${marker}`],
@@ -108,6 +113,165 @@ if (process.platform === 'win32') {
   ok(!ptyLayer.sessionState(result.id).exists, 'killed session is no longer live')
 } else {
   console.log('  (skipped: real PowerShell + cmd.exe startup probe is Windows-only)')
+}
+
+console.log('real cmd.exe: the startup runs through /K and the shell stays alive')
+if (process.platform === 'win32') {
+  const marker = `OT_CMD_MARKER_${Date.now()}`
+  const before = ptyLayer.countLiveSessions()
+  const result = ptyLayer.createPty({
+    cwd: userData,
+    shell: 'cmd.exe',
+    startup: { executable: 'cmd.exe', args: ['/c', `echo ${marker}`], agentId: 'claude' }
+  })
+  const gotMarker = await waitFor(() => ptyLayer.getSessionReplay(result.id).includes(marker))
+  ok(gotMarker, 'cmd executed the startup command from its /K line')
+  ok(ptyLayer.sessionState(result.id).exists, 'the cmd shell is still alive after the startup command')
+  ptyLayer.killPty(result.id)
+  ok(ptyLayer.countLiveSessions() === before, 'cmd live session count returns to baseline after kill')
+} else {
+  console.log('  (skipped: real cmd.exe startup probe is Windows-only)')
+}
+
+console.log('default shells run the startup in their argv, nothing is typed')
+{
+  const prevSpawn = nodePty.spawn
+  const captured = []
+  const opened = []
+  let writeCalls = 0
+  nodePty.spawn = (file, args) => {
+    captured.push({ file, args })
+    return {
+      onData: () => ({ dispose: () => {} }),
+      onExit: () => ({ dispose: () => {} }),
+      write: () => {
+        writeCalls += 1
+      },
+      kill: () => {},
+      resize: () => {},
+      pid: 4242
+    }
+  }
+  try {
+    const startup = { executable: 'cmd.exe', args: ['/c', 'echo ARGV_MARKER'], agentId: 'claude' }
+    const ps = ptyLayer.createPty({ cwd: userData, shell: 'powershell.exe', startup })
+    opened.push(ps.id)
+    const psArgs = captured.pop().args
+    ok(Array.isArray(psArgs), 'default PowerShell keeps the argv form')
+    const commandIndex = psArgs.findIndex((arg) => arg.toLowerCase() === '-command')
+    ok(commandIndex >= 0, 'default PowerShell runs the startup through -Command')
+    ok(
+      psArgs.filter((arg) => arg.toLowerCase() === '-command').length === 1,
+      'default PowerShell passes exactly one -Command'
+    )
+    ok(
+      psArgs[commandIndex + 1].includes('ARGV_MARKER'),
+      'the startup command is part of the -Command argument'
+    )
+    ok(
+      psArgs.some((arg) => arg.toLowerCase() === '-noexit'),
+      '-NoExit keeps the shell alive after the startup'
+    )
+    ok(
+      !psArgs.some((arg) => arg.toLowerCase() === '-noprofile'),
+      'the profile is loaded (-NoProfile is not passed)'
+    )
+
+    const cmd = ptyLayer.createPty({ cwd: userData, shell: 'cmd.exe', startup })
+    opened.push(cmd.id)
+    const cmdArgs = captured.pop().args
+    ok(
+      typeof cmdArgs === 'string',
+      'cmd gets a raw command line (node-pty escapes the quotes of an argv element)'
+    )
+    ok(cmdArgs.startsWith('/K '), 'cmd runs the startup through /K')
+    ok(cmdArgs.includes('ARGV_MARKER'), 'the startup command is part of the /K line')
+    ok(writeCalls === 0, 'no startup line was typed into the shell')
+  } finally {
+    nodePty.spawn = prevSpawn
+    for (const id of opened) ptyLayer.killPty(id)
+  }
+}
+
+console.log('shell integration: the startup joins the hook command')
+{
+  const settingsFile = join(userData, 'settings.json')
+  writeFileSync(settingsFile, JSON.stringify({ system: { shellIntegration: true } }))
+  const prevSpawn = nodePty.spawn
+  const captured = []
+  const opened = []
+  let writeCalls = 0
+  nodePty.spawn = (file, args) => {
+    captured.push({ file, args })
+    return {
+      onData: () => ({ dispose: () => {} }),
+      onExit: () => ({ dispose: () => {} }),
+      write: () => {
+        writeCalls += 1
+      },
+      kill: () => {},
+      resize: () => {},
+      pid: 4242
+    }
+  }
+  try {
+    const startup = { executable: 'cmd.exe', args: ['/c', 'echo HOOK_MARKER'], agentId: 'claude' }
+    const ps = ptyLayer.createPty({ cwd: userData, shell: 'powershell.exe', startup })
+    opened.push(ps.id)
+    const psArgs = captured.pop().args
+    ok(
+      psArgs.filter((arg) => arg.toLowerCase() === '-command').length === 1,
+      'the hook keeps exactly one -Command flag'
+    )
+    const command = psArgs[psArgs.findIndex((arg) => arg.toLowerCase() === '-command') + 1]
+    ok(command.includes('__otPrompt'), 'the PowerShell hook is still part of the command')
+    ok(command.includes('HOOK_MARKER'), 'the startup is merged into the same command')
+    ok(
+      command.indexOf('__otPrompt') < command.indexOf('HOOK_MARKER'),
+      'the hook runs before the startup'
+    )
+
+    const cmd = ptyLayer.createPty({ cwd: userData, shell: 'cmd.exe', startup })
+    opened.push(cmd.id)
+    const cmdArgs = captured.pop().args
+    ok(typeof cmdArgs === 'string', 'cmd gets a raw command line')
+    ok((cmdArgs.match(/\/K\b/g) || []).length === 1, 'the hook keeps exactly one /K flag')
+    ok(cmdArgs.includes('prompt'), 'the cmd hook is still part of the /K line')
+    ok(cmdArgs.includes('HOOK_MARKER'), 'the startup is merged into the same /K line')
+    ok(
+      cmdArgs.indexOf('prompt') < cmdArgs.indexOf('HOOK_MARKER'),
+      'the hook runs before the startup'
+    )
+    ok(writeCalls === 0, 'no startup line was typed into the shell')
+  } finally {
+    nodePty.spawn = prevSpawn
+    rmSync(settingsFile, { force: true })
+    for (const id of opened) ptyLayer.killPty(id)
+  }
+}
+
+console.log('shell integration on: the merged command really runs')
+if (process.platform === 'win32') {
+  const settingsFile = join(userData, 'settings.json')
+  writeFileSync(settingsFile, JSON.stringify({ system: { shellIntegration: true } }))
+  try {
+    for (const shell of ['powershell.exe', 'cmd.exe']) {
+      const marker = `OT_HOOK_MARKER_${shell.replace(/\W/g, '_')}_${Date.now()}`
+      const result = ptyLayer.createPty({
+        cwd: userData,
+        shell,
+        startup: { executable: 'cmd.exe', args: ['/c', `echo ${marker}`], agentId: 'claude' }
+      })
+      const gotMarker = await waitFor(() => ptyLayer.getSessionReplay(result.id).includes(marker))
+      ok(gotMarker, `${shell}: the merged hook command ran the startup`)
+      ok(ptyLayer.sessionState(result.id).exists, `${shell}: the shell stays alive after the startup`)
+      ptyLayer.killPty(result.id)
+    }
+  } finally {
+    rmSync(settingsFile, { force: true })
+  }
+} else {
+  console.log('  (skipped: real shell integration probe is Windows-only)')
 }
 
 console.log('invalid startup is rejected before spawn')

@@ -185,9 +185,21 @@ ok(
   'exactly one <NewTerminalLauncher onLaunch={addTerminal} />'
 )
 ok(
-  /request\(\{ kind: 'default' \}\)/.test(workspaceSrc) &&
-    count(/request\(\{ kind: 'default' \}\)/g) >= 2,
-  'empty-state / rail entries request the launcher with default placement'
+  count(/request\(\{ kind: 'default' \}, anchorRectFromEvent\(e\)\)/g) >= 2,
+  'empty-state / rail entries request the launcher with default placement and serialized anchor'
+)
+ok(
+  /if \(e\?\.shiftKey\) store\.requestBlank\(placement\)\s*else store\.request\(placement, anchorRectFromEvent\(e\)\)/.test(workspaceSrc),
+  'tab-bar + passes the serialized anchor rect'
+)
+ok(
+  /request\(placement, anchor\)/.test(workspaceSrc) &&
+    /const anchor = anchorRectFromEvent\(domEvent\)/.test(workspaceSrc),
+  'split menu serializes the click target before requesting'
+)
+ok(
+  !/currentTarget/.test(workspaceSrc) && !/getBoundingClientRect/.test(workspaceSrc),
+  'Workspace only passes serialized rect data, never DOM nodes/events to the store'
 )
 ok(
   /requestBlank\(\{ kind: 'default' \}\)/.test(workspaceSrc) &&
@@ -270,6 +282,30 @@ ok(
     /buildLaunchArgs\(spec,/.test(workspaceSrc) &&
     /title = spec\.label/.test(workspaceSrc),
   'agent launch resolves spec, builds args, titles with spec.label'
+)
+
+console.log('structural: launcher re-entry guard')
+const launcherSrc = fs.readFileSync(
+  path.join(ROOT, 'src/renderer/src/workspace/NewTerminalLauncher.tsx'),
+  'utf8'
+)
+const openResetEffectStart = launcherSrc.indexOf('useEffect(() => {\n    if (!open) {\n      wasOpenRef.current = false')
+const openResetEffectEnd = launcherSrc.indexOf('}, [open, requestId, detect])')
+const openResetEffect =
+  openResetEffectStart >= 0 && openResetEffectEnd > openResetEffectStart
+    ? launcherSrc.slice(openResetEffectStart, openResetEffectEnd)
+    : ''
+const guardIdx = openResetEffect.indexOf('if (launchingRef.current) return')
+const launchingStateResetIdx = openResetEffect.indexOf('setLaunching(false)')
+const launchingRefResetIdx = openResetEffect.indexOf('launchingRef.current = false')
+const detectIdx = openResetEffect.indexOf('void detect(false)')
+ok(
+  openResetEffect.length > 0 &&
+    guardIdx >= 0 &&
+    launchingStateResetIdx > guardIdx &&
+    launchingRefResetIdx > guardIdx &&
+    detectIdx > guardIdx,
+  'open/requestId effect guards on launchingRef before resetting launching state or re-detecting'
 )
 
 if (failed > 0) {

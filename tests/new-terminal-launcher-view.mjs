@@ -44,6 +44,14 @@ import {
   sortLaunchAgentRows,
   updateRememberedSelection
 } from '../src/renderer/src/workspace/newTerminalLauncherView.ts'
+import {
+  LAUNCHER_GAP,
+  LAUNCHER_MARGIN,
+  anchorRectFromEvent,
+  anchorRectFromTarget,
+  placeLauncherPanel,
+  sanitizeAnchorRect
+} from '../src/renderer/src/workspace/newTerminalLauncherAnchor.ts'
 import zhCN from '../src/shared/i18n/dicts/zh-CN/workspace.ts'
 import zhTW from '../src/shared/i18n/dicts/zh-TW/workspace.ts'
 import en from '../src/shared/i18n/dicts/en/workspace.ts'
@@ -480,6 +488,89 @@ console.log('[i18n] four dictionaries: identical launcher keys, no empty strings
   // Brand names are not translated: labels stay as-is across dictionaries (checked
   // through the shared catalogue, which the dictionaries never duplicate).
   ok(LAUNCH_AGENTS.every((agent) => !(`workspace.launcher.agent.${agent.id}` in zhCN)), 'agent labels come from the shared catalogue, not dictionaries')
+}
+
+console.log('[anchor] serialization, placement and clamping')
+{
+  // Plain rect data is normalized; malformed payloads become null (default position).
+  const rect = sanitizeAnchorRect({ left: 100, top: 50, width: 24, height: 24, right: 9999, bottom: -5 })
+  eq(rect, { left: 100, top: 50, right: 124, bottom: 74, width: 24, height: 24 }, 'sanitizeAnchorRect derives right/bottom from left/top/size')
+  eq(sanitizeAnchorRect({ left: 0, top: 0, width: 0, height: 0 })?.width, 0, 'zero-size rect stays valid')
+  eq(sanitizeAnchorRect(null), null, 'null anchor sanitizes to null')
+  eq(sanitizeAnchorRect({ left: NaN, top: 1, width: 1, height: 1 }), null, 'NaN left is rejected')
+  eq(sanitizeAnchorRect({ left: 1, top: 1, width: -1, height: 10 }), null, 'negative width is rejected')
+  eq(sanitizeAnchorRect({ left: 1, top: 1, width: '10', height: 10 }), null, 'non-numeric width is rejected')
+  eq(sanitizeAnchorRect('nope'), null, 'non-object anchor is rejected')
+
+  // Event/target serialization never leaks DOM nodes or events.
+  const fakeEl = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 30, height: 40 }) }
+  eq(anchorRectFromTarget(fakeEl), { left: 10, top: 20, right: 40, bottom: 60, width: 30, height: 40 }, 'anchorRectFromTarget serializes four Rect fields')
+  eq(anchorRectFromTarget({}), null, 'target without getBoundingClientRect yields null')
+  eq(anchorRectFromTarget({ getBoundingClientRect: () => { throw new Error('boom') } }), null, 'throwing rect lookup yields null')
+  eq(anchorRectFromEvent({ currentTarget: fakeEl }), anchorRectFromTarget(fakeEl), 'anchorRectFromEvent reads currentTarget')
+  eq(anchorRectFromEvent(null), null, 'null event yields null')
+  eq(anchorRectFromEvent({}), null, 'event without currentTarget yields null')
+
+  const vp = { width: 1280, height: 800 }
+  const trigger = { left: 300, top: 40, right: 324, bottom: 64, width: 24, height: 24 }
+  const below = placeLauncherPanel(trigger, vp, { width: 680, height: 460 })
+  eq(below.left, 300, 'anchored panel opens at the trigger left edge')
+  eq(below.top, trigger.bottom + LAUNCHER_GAP, 'anchored panel opens just below the trigger')
+  eq(below.width, 680, 'preferred width is used when it fits')
+  eq(below.height, 460, 'preferred height is used when it fits')
+  eq(below.placement, 'below', 'placement reports below')
+
+  // Right edge: flip to right-aligned to the trigger, then clamp to the margin.
+  const nearRight = placeLauncherPanel({ left: 1200, top: 40, right: 1224, bottom: 64, width: 24, height: 24 }, vp, { width: 680, height: 460 })
+  eq(nearRight.left, 1224 - 680, 'panel crossing the right edge aligns its right edge to the trigger')
+  const farRight = placeLauncherPanel({ left: 1260, top: 40, right: 1276, bottom: 64, width: 16, height: 24 }, vp, { width: 680, height: 460 })
+  eq(farRight.left, vp.width - LAUNCHER_MARGIN - 680, 'oversized right alignment clamps to the right margin')
+
+  // Bottom edge: flip above when it fits, otherwise clamp inside the viewport.
+  const low = placeLauncherPanel({ left: 300, top: 740, right: 324, bottom: 764, width: 24, height: 24 }, vp, { width: 680, height: 460 })
+  eq(low.placement, 'above', 'no room below opens above the trigger')
+  eq(low.top, 740 - LAUNCHER_GAP - 460, 'above placement ends one gap above the trigger top')
+  const tiny = placeLauncherPanel({ left: 10, top: 10, right: 34, bottom: 34, width: 24, height: 24 }, { width: 420, height: 300 }, { width: 680, height: 460 })
+  eq(tiny.width, 420 - LAUNCHER_MARGIN * 2, 'panel width shrinks to the viewport minus margins')
+  eq(tiny.height, 300 - LAUNCHER_MARGIN * 2, 'panel height shrinks to the viewport minus margins')
+  ok(tiny.left >= LAUNCHER_MARGIN && tiny.top >= LAUNCHER_MARGIN, 'tiny viewport keeps panel inside the top-left margin')
+  ok(tiny.left + tiny.width <= 420 - LAUNCHER_MARGIN && tiny.top + tiny.height <= 300 - LAUNCHER_MARGIN, 'tiny viewport keeps panel inside the bottom-right margin')
+
+  // Missing anchor: sensible default inside the viewport.
+  const def = placeLauncherPanel(null, vp, { width: 680, height: 460 })
+  eq(def.placement, 'default', 'no anchor reports default placement')
+  ok(def.left >= LAUNCHER_MARGIN && def.left + def.width <= vp.width - LAUNCHER_MARGIN, 'default placement stays horizontally inside the viewport')
+  ok(def.top >= LAUNCHER_MARGIN && def.top + def.height <= vp.height - LAUNCHER_MARGIN, 'default placement stays vertically inside the viewport')
+  const smallDef = placeLauncherPanel(undefined, { width: 500, height: 350 }, { width: 680, height: 460 })
+  ok(smallDef.width <= 500 - LAUNCHER_MARGIN * 2 && smallDef.height <= 350 - LAUNCHER_MARGIN * 2, 'default placement also shrinks on a small viewport')
+}
+
+console.log('[non-modal] launcher component structure')
+{
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', 'src/renderer/src/workspace/NewTerminalLauncher.tsx'),
+    'utf8'
+  )
+  ok(!/\bModal\b/.test(source), 'launcher no longer imports or renders antd Modal')
+  ok(!/aria-modal/.test(source), 'non-modal panel never sets aria-modal')
+  ok(/role="dialog"/.test(source) && /aria-label=\{t\('workspace\.launcher\.title'\)\}/.test(source), 'panel exposes role=dialog with a title aria-label')
+  ok(/createPortal\(/.test(source), 'panel portals to document.body as a fixed layer')
+  ok(/placeLauncherPanel\(anchor, viewport\)/.test(source), 'panel position comes from the pure anchor clamp')
+  ok(/addEventListener\('pointerdown', onPointerDown, true\)/.test(source) && /panel\.contains\(event\.target\)/.test(source), 'outside pointerdown closes the panel (capture, no preventDefault)')
+  const outsideBlock = source.slice(source.indexOf('const onPointerDown'), source.indexOf('const onKeyDown'))
+  ok(outsideBlock.length > 0 && !/preventDefault|stopPropagation/.test(outsideBlock), 'outside dismissal never swallows the underlying click')
+  ok(/addEventListener\('resize', onResize\)/.test(source) && /removeEventListener\('resize', onResize\)/.test(source), 'window resize re-clamps the panel and cleans up')
+  ok(/aria-label=\{t\('common\.close'\)\}/.test(source), 'close button has an accessible label')
+  ok(/searchRef\.current\?\.focus\(\)/.test(source), 'search field is focused when the panel opens')
+  const openReset = source.slice(source.indexOf('Every open starts'), source.indexOf('Re-clamp the anchored'))
+  ok(
+    openReset.length > 0 && !/setRows\b/.test(openReset) && /void detect\(false\)/.test(openReset),
+    'opening keeps the previous rows and refreshes with non-forced detection'
+  )
+  ok(
+    !/detect\(true\)/.test(openReset),
+    'opening never forces a detection probe (45s main-process cache is reused)'
+  )
 }
 
 console.log('[keyboard] Enter on a button is left to the browser, never the global launch')

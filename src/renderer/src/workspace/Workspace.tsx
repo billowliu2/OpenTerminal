@@ -38,7 +38,8 @@ import {
   type NewTerminalPlacement
 } from './terminalPlacement'
 import { NewTerminalLauncher } from './NewTerminalLauncher'
-import { useNewTerminalLauncherStore } from './newTerminalLauncherStore'
+import { useNewTerminalLauncherStore, type LauncherAnchorRect } from './newTerminalLauncherStore'
+import { anchorRectFromEvent } from './newTerminalLauncherAnchor'
 import { ConnectionSidebar } from '../connections/ConnectionSidebar'
 import type { ConnectionSidebarHandle } from '../connections/ConnectionSidebar'
 import { UsageWorkspace } from '../usage/UsageWorkspace'
@@ -300,7 +301,7 @@ function createTabActions(mode: WorkspaceMode): (props: IDockviewHeaderActionsPr
       const store = useNewTerminalLauncherStore.getState()
       const placement: NewTerminalPlacement = { kind: 'group', groupId: group.id }
       if (e?.shiftKey) store.requestBlank(placement)
-      else store.request(placement)
+      else store.request(placement, anchorRectFromEvent(e))
     }
 
     return (
@@ -917,7 +918,7 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
   const handleNewTerminal = useCallback((e?: React.MouseEvent<HTMLElement>): void => {
     const store = useNewTerminalLauncherStore.getState()
     if (e?.shiftKey) store.requestBlank({ kind: 'default' })
-    else store.request({ kind: 'default' })
+    else store.request({ kind: 'default' }, anchorRectFromEvent(e))
   }, [])
 
   /** Icon-rail "＋": in terminal mode open the launcher (Shift+click = blank
@@ -930,11 +931,11 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     }
     const store = useNewTerminalLauncherStore.getState()
     if (e?.shiftKey) store.requestBlank({ kind: 'default' })
-    else store.request({ kind: 'default' })
+    else store.request({ kind: 'default' }, anchorRectFromEvent(e))
   }, [message])
 
   const handleSplit = useCallback(
-    (direction: 'right' | 'below'): void => {
+    (direction: 'right' | 'below', anchor?: LauncherAnchorRect | null): void => {
       const mode = useWorkspaceModeStore.getState().mode
       if (mode === 'terminal') {
         // New local terminal split in the terminal workspace: remember the
@@ -943,7 +944,7 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         const placement: NewTerminalPlacement = reference
           ? { kind: 'split', referencePanelId: reference.id, direction }
           : { kind: 'default' }
-        useNewTerminalLauncherStore.getState().request(placement)
+        useNewTerminalLauncherStore.getState().request(placement, anchor)
         return
       }
       // ssh mode: split only when there's already a live SSH session to split.
@@ -1376,9 +1377,10 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         { key: 'save', label: t('workspace.layout.saveTemplate') },
         { key: 'apply', label: t('workspace.layout.applyTemplate') }
       ],
-      onClick: ({ key }) => {
-        if (key === 'split-right') handleSplit('right')
-        else if (key === 'split-below') handleSplit('below')
+      onClick: ({ key, domEvent }) => {
+        const anchor = anchorRectFromEvent(domEvent)
+        if (key === 'split-right') handleSplit('right', anchor)
+        else if (key === 'split-below') handleSplit('below', anchor)
         else if (key === 'save') setSaveOpen(true)
         else if (key === 'apply') setApplyOpen(true)
       }

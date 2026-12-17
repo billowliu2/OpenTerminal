@@ -282,8 +282,8 @@ Electron + electron-vite + React 终端工具（本地终端 / SSH / SFTP）。�
 
 - 目录 `src/shared/agentLaunch.ts` 固定 **46 家独立 CLI**（Orac 47 个 TUI 中排除专有 wrapper `claude-agent-teams`）；模型/力度只取静态种子或 P5 配置，未知能力不伪造。`tests/agent-launch.mjs` 锁目录、参数映射、提示词校验与 PowerShell/cmd/POSIX 转义
 - `agentLaunchDetect.ts` 同时探测 PATH/PATHEXT 与已知安装目录，返回完整 46 项三态；`installed` 必须有非空绝对 `commandPath`，异常是 `unknown`；45s 缓存按上下文分键，新代次才可写缓存，迟到的旧探测不能覆盖 force 结果
-- `PtyCreateOptions.startup` 只接受结构化 `{ executable, args, agentId?, model?, effort? }`；主进程先校验/转义再 spawn shell，注册 replay 与退出监听后写入单行命令；写失败 kill + 清会话/replay + 抛错，诊断只含 agent/model/effort，**不记 prompt**。CLI 退出后 shell 保留
-- `newTerminalLauncherStore` + 单例 `NewTerminalLauncher` 统一空态/IconRail/标签栏/分屏入口；placement 经 `terminalPlacement.ts` 落位，失效引用回 default。Shift+点击与 Ctrl+Enter 直达空白终端；按钮原生 Enter 不得被容器全局启动拦截
+- `PtyCreateOptions.startup` 只接受结构化 `{ executable, args, agentId?, model?, effort? }`；主进程先校验/转义再 spawn shell。**Windows 默认 PowerShell/cmd + 未显式传 shellArgs 时经 shell argv 直接执行**（PowerShell `-NoExit -Command`、cmd `/K`），不模拟键入；shell integration hook 与 startup 合并为同一命令，PowerShell hook 各语句必须换行分隔。显式 shellArgs 与 POSIX 保留写入路径，写失败 kill + 清会话/replay + 抛错；诊断只含 agent/model/effort，**不记 prompt**。CLI 退出后 shell 保留。cmd 走原始命令行避免 node-pty 把内层引号转成 cmd 不认识的 `\"`，特殊引号形状回退写入路径
+- `newTerminalLauncherStore` + 单例 `NewTerminalLauncher` 统一空态/IconRail/标签栏/分屏入口；placement 经 `terminalPlacement.ts` 落位，失效引用回 default。**入口锚定非模态面板**：store 只存序列化 rect，无 Modal/遮罩/焦点陷阱，Esc/外部点击关闭，resize 重新夹紧，重开先画上次检测结果再走45s缓存；启动在途的重复 request 不得重置 launching/输入或重新探测。Shift+点击与 Ctrl+Enter 直达空白终端；按钮原生 Enter 不得被容器全局启动拦截
 - **工作区记忆不可回归**：boot 兜底直接空白终端，不弹启动器；`session.json` schema、`bootDoneRef`、恢复/rebind、每面板 cwd 与 `lastLocalCwd` 不改；启动器只把 model/effort 写 `ot.newTerminal.lastSelection`，prompt 不落盘、不进快照；智能体标题不参与自动编号去重
 - P5 的 kimi/opencode/mcode 配置只读复用，启动时不得为选模型/力度改写 CLI 配置；mcode 无 model/effort argv，Kimi 无 effort
 - 更新前保护：主进程 `UPDATE_INSTALL` 通过 `countLiveSessions()` 返回本地 + SSH 活会话数；有会话且 `confirmed !== true` 时不得 `markQuitting/quitAndInstall`，渲染层确认后再次调用。dev 返回数量但不安装。跨更新存活需另立 P3b daemon，本轮未做

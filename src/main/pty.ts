@@ -320,6 +320,54 @@ function describeStartupError(err: unknown): string {
   return message.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200)
 }
 
+type WindowsShellKind = 'powershell' | 'cmd'
+
+/**
+ * Which Windows shell a path points at. Only the basename matters: the
+ * setting may hold a full path (`C:\Windows\System32\cmd.exe`).
+ */
+function windowsShellKind(shell: string): WindowsShellKind | null {
+  const base = shell.replace(/\\/g, '/').split('/').pop()!.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '')
+  if (base === 'powershell' || base === 'pwsh') return 'powershell'
+  if (base === 'cmd') return 'cmd'
+  return null
+}
+
+/**
+ * A cmd token that needs no quoting: no whitespace, no cmd metacharacter and
+ * no trailing backslash (cmd swallows a backslash that stands in front of a
+ * space). Everything else has to be quoted to survive cmd's own parser.
+ */
+function isBareCmdToken(value: string): boolean {
+  return value !== '' && !/[\s"&|<>()^,;=!%]/.test(value) && !value.endsWith('\\')
+}
+
+/**
+ * The startup line as cmd has to read it.
+ *
+ * cmd re-parses the command line it is handed, so the quoting rules differ
+ * from the ones used for the typed path: a program name in quotes is not
+ * resolved when it follows another command in a chain (cmd then hands the
+ * rest of the line to the child and the child never sees its own switch),
+ * and tokens are only quoted when they really need it.
+ */
+function cmdStartupCommand(startup: PtyStartup): string {
+  const quote = (value: string): string =>
+    isBareCmdToken(value) ? value : `"${value.replace(/(\\+)$/, '$1$1')}"`
+  return [startup.executable, ...startup.args].map(quote).join(' ')
+}
+
+/**
+ * cmd reads the /K line itself: when that line starts with a quote and holds
+ * more than two quotes, cmd drops the leading and the last quote and the
+ * command it runs is no longer the one that was written.
+ */
+function cmdManglesQuotes(startupCommand: string, hook: string | undefined): boolean {
+  if (hook !== undefined) return false
+  if (!startupCommand.startsWith('"')) return false
+  return (startupCommand.match(/"/g) || []).length > 2
+}
+
 export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreateResult {
   const id = randomUUID()
   const shell = opts.shell ?? defaultShell()
@@ -384,7 +432,44 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
     }
   }
 
-  const pty = spawn(shell, args, { name: 'xterm-256color', cols: 80, rows: 24, cwd, env })
+  // The Windows default shells run the startup line as part of their own
+  // argv instead of typing it into the PTY: typing depends on the prompt
+  // being ready and on the profile having finished, and a CLI that exits
+  // leaves the typed line sitting in the input buffer. An explicit shellArgs
+  // keeps the typed path (the caller asked for a specific invocation), and so
+  // does every POSIX shell.
+  let startupInShellArgs = false
+  // cmd.exe parses its own command line, so it gets the whole /K line as a raw
+  // command line: node-pty escapes the inner double quotes of an argv element
+  // as \", which cmd does not understand.
+  let spawnArgs: string[] | string = args
+  if (startupCommand !== undefined && startup !== undefined && process.platform === 'win32' && opts.shellArgs === undefined) {
+    const kind = windowsShellKind(shell)
+    if (kind === 'powershell') {
+      const commandIndex = args.findIndex((arg) => arg.toLowerCase() === '-command')
+      if (commandIndex >= 0 && commandIndex + 1 < args.length) {
+        // Shell integration already runs a -Command hook: the startup joins
+        // that very command instead of adding a second -Command.
+        args[commandIndex + 1] = `${args[commandIndex + 1]}; ${startupCommand}`
+      } else {
+        args.push('-NoExit', '-Command', startupCommand)
+      }
+      startupInShellArgs = true
+    } else if (kind === 'cmd') {
+      const hookIndex = args.findIndex((arg) => arg.toLowerCase() === '/k')
+      const hook = hookIndex >= 0 && hookIndex + 1 < args.length ? args[hookIndex + 1] : undefined
+      const cmdStartup = cmdStartupCommand(startup)
+      // A hook with a double quote cannot be merged into the /K line without
+      // changing what cmd reads, and a /K line cmd would mangle keeps the
+      // typed path: such a shell never loses the startup.
+      if ((hook === undefined || !hook.includes('"')) && !cmdManglesQuotes(cmdStartup, hook)) {
+        spawnArgs = `/K ${hook === undefined ? cmdStartup : `${hook} & ${cmdStartup}`}`
+        startupInShellArgs = true
+      }
+    }
+  }
+
+  const pty = spawn(shell, spawnArgs, { name: 'xterm-256color', cols: 80, rows: 24, cwd, env })
   sessions.set(id, { kind: 'local', pty, owner })
   replayBuffers.set(id, '')
 
@@ -424,22 +509,24 @@ export function createPty(opts: PtyCreateOptions = {}, owner?: number): PtyCreat
     const agentLabel = startupLogLabel(startup.agentId, 'unknown')
     const modelLabel = startupLogLabel(startup.model, '-')
     const effortLabel = startupLogLabel(startup.effort, '-')
-    try {
-      pty.write(`${startupCommand}\r`)
-    } catch (err) {
-      startupAbandoned = true
-      sessions.delete(id)
-      replayBuffers.delete(id)
-      sshDecoders.delete(id)
+    if (!startupInShellArgs) {
       try {
-        pty.kill()
-      } catch {
-        // best effort
+        pty.write(`${startupCommand}\r`)
+      } catch (err) {
+        startupAbandoned = true
+        sessions.delete(id)
+        replayBuffers.delete(id)
+        sshDecoders.delete(id)
+        try {
+          pty.kill()
+        } catch {
+          // best effort
+        }
+        reportSessionEvent(
+          `session startup agent=${agentLabel} model=${modelLabel} effort=${effortLabel} result=failed`
+        )
+        throw new Error(`startup write failed: ${describeStartupError(err)}`)
       }
-      reportSessionEvent(
-        `session startup agent=${agentLabel} model=${modelLabel} effort=${effortLabel} result=failed`
-      )
-      throw new Error(`startup write failed: ${describeStartupError(err)}`)
     }
     reportSessionEvent(
       `session startup agent=${agentLabel} model=${modelLabel} effort=${effortLabel} result=ok`

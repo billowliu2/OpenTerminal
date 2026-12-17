@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { App, Button, Input, Modal, Tooltip } from 'antd'
+import { createPortal } from 'react-dom'
+import { App, Button, Input, Tooltip } from 'antd'
 import {
   CheckOutlined,
+  CloseOutlined,
   CodeOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -20,6 +22,7 @@ import { parseAgentConfigPayload, type AgentConfigPayload } from '@shared/usage/
 import { LaunchAgentMark } from '../usage/logos'
 import { useWorkspaceModeStore } from './workspaceModeStore'
 import { useNewTerminalLauncherStore, type NewTerminalPlacement } from './newTerminalLauncherStore'
+import { placeLauncherPanel, type LauncherViewport } from './newTerminalLauncherAnchor'
 import {
   USAGE_OPEN_AGENTS_EVENT,
   buildAgentLaunchSelection,
@@ -58,12 +61,18 @@ function errorText(error: unknown): string {
   return ''
 }
 
-export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): React.JSX.Element {
+export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): React.JSX.Element | null {
   const { message } = App.useApp()
   const open = useNewTerminalLauncherStore((s) => s.open)
   const placement = useNewTerminalLauncherStore((s) => s.placement)
+  const anchor = useNewTerminalLauncherStore((s) => s.anchor)
   const requestId = useNewTerminalLauncherStore((s) => s.requestId)
   const closeLauncher = useNewTerminalLauncherStore((s) => s.close)
+
+  const [viewport, setViewport] = useState<LauncherViewport>(() => ({
+    width: typeof window === 'undefined' ? 0 : window.innerWidth,
+    height: typeof window === 'undefined' ? 0 : window.innerHeight
+  }))
 
   const [rows, setRows] = useState<LaunchAgentRow[]>(() => rowsFromDetections([]))
   const [detecting, setDetecting] = useState(false)
@@ -88,6 +97,7 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
   const launchingRef = useRef(false)
   const wasOpenRef = useRef(false)
   const triggerRef = useRef<HTMLElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<InputRef>(null)
 
   const detect = useCallback(async (force: boolean): Promise<void> => {
@@ -116,16 +126,21 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     }
   }, [])
 
-  // Every open starts on the blank terminal, with fresh state and fresh
-  // detection. Cleanup invalidates in-flight promises from this open.
+  // Every open starts on the blank terminal, with fresh state and a background
+  // detection refresh. `rows` deliberately survives across opens: the panel
+  // paints the last result immediately, and a non-forced probe hits the main
+  // process 45s cache. Cleanup invalidates in-flight promises from this open.
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false
       return
     }
+    // A re-request while a launch is in flight must not cancel the in-flight
+    // launch bookkeeping (`launchingRef`/`launching`) or clear the user's input.
+    if (launchingRef.current) return
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!wasOpenRef.current) {
-      triggerRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      triggerRef.current = active && !panelRef.current?.contains(active) ? active : null
     }
     wasOpenRef.current = true
     touchedSelectionRef.current = false
@@ -148,6 +163,52 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
       configGenRef.current += 1
     }
   }, [open, requestId, detect])
+
+  // Re-clamp the anchored panel on window resize. The layout itself is a pure
+  // function of (anchor, viewport), so shrinking the window never strands the
+  // panel off-screen and growing it restores room for scrolling.
+  useEffect(() => {
+    if (!open) return
+    const onResize = (): void => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight })
+    }
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [open])
+
+  // Focus the search field once per open, after the panel has mounted.
+  useEffect(() => {
+    if (!open) return
+    const raf = requestAnimationFrame(() => searchRef.current?.focus())
+    return () => cancelAnimationFrame(raf)
+  }, [open, requestId])
+
+  // Non-modal dismissal: an outside pointerdown closes the panel without
+  // swallowing the click (no preventDefault/stopPropagation), so the underlying
+  // workspace keeps working in one gesture. Escape is handled globally too for
+  // the case where focus has tabbed out of the panel.
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent): void => {
+      const panel = panelRef.current
+      if (!panel) return
+      if (event.target instanceof Node && panel.contains(event.target)) return
+      if (launchingRef.current) return
+      closeLauncher()
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      if (launchingRef.current) return
+      closeLauncher()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, closeLauncher])
 
   const selectedRow = useMemo(
     () => (selected === 'blank' ? undefined : rows.find((row) => row.spec.id === selected)),
@@ -328,11 +389,6 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     setEffort(value)
   }, [])
 
-  const handleClose = useCallback((): void => {
-    if (launchingRef.current) return
-    closeLauncher()
-  }, [closeLauncher])
-
   const restoreFocus = useCallback((): void => {
     const trigger = triggerRef.current
     if (trigger && document.contains(trigger)) {
@@ -342,17 +398,11 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     }
   }, [])
 
-  const handleAfterOpenChange = useCallback(
-    (visible: boolean): void => {
-      if (visible) {
-        requestAnimationFrame(() => searchRef.current?.focus())
-      } else {
-        wasOpenRef.current = false
-        restoreFocus()
-      }
-    },
-    [restoreFocus]
-  )
+  const handleClose = useCallback((): void => {
+    if (launchingRef.current) return
+    closeLauncher()
+    restoreFocus()
+  }, [closeLauncher, restoreFocus])
 
   const handleContainerKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>): void => {
@@ -597,129 +647,149 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     )
   }
 
+  const panelPlacement = useMemo(
+    () => placeLauncherPanel(anchor, viewport),
+    [anchor, viewport]
+  )
+
   return (
-    <Modal
-      open={open}
-      title={t('workspace.launcher.title')}
-      onCancel={handleClose}
-      footer={null}
-      width={780}
-      centered
-      destroyOnHidden
-      maskClosable={!launching}
-      styles={{ body: { padding: 0 } }}
-      afterOpenChange={handleAfterOpenChange}
-    >
+    !open ? null : createPortal(
       <div
-        className={`nt-launcher${selected === 'blank' ? ' is-blank' : ''}`}
-        onKeyDown={handleContainerKeyDown}
+        ref={panelRef}
+        className="nt-launcher-panel"
+        role="dialog"
+        aria-label={t('workspace.launcher.title')}
+        style={{
+          left: panelPlacement.left,
+          top: panelPlacement.top,
+          width: panelPlacement.width,
+          height: panelPlacement.height
+        }}
       >
-        <aside className="nt-launcher-rail">
-          <Input
-            ref={searchRef}
-            className="nt-launcher-search"
-            prefix={<SearchOutlined />}
-            placeholder={t('workspace.launcher.searchAgents')}
-            value={agentQuery}
-            allowClear
-            onChange={(e) => setAgentQuery(e.target.value)}
-          />
-          <div className="nt-launcher-agent-list">
-            <button
-              type="button"
-              className={`nt-launcher-agent-row is-blank-row${selected === 'blank' ? ' is-active' : ''}`}
-              onClick={selectBlank}
-            >
-              <span className="nt-launcher-agent-icon">
-                <CodeOutlined />
-              </span>
-              <span className="nt-launcher-agent-text">
-                <span className="nt-launcher-agent-label">{t('workspace.launcher.blank')}</span>
-              </span>
-            </button>
-            {visibleRows.map((row) => {
-              const enabled = canLaunchRow(row)
-              const isActive = selected === row.spec.id
-              return (
-                <div
-                  key={row.spec.id}
-                  className={`nt-launcher-agent-wrap${isActive ? ' is-active' : ''}${
-                    enabled ? '' : ' is-disabled'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    className={`nt-launcher-agent-row${isActive ? ' is-active' : ''}`}
-                    disabled={!enabled}
-                    title={row.spec.label}
-                    onClick={() => selectAgent(row)}
-                  >
-                    <span className="nt-launcher-agent-icon">
-                      <LaunchAgentMark agentId={row.spec.id} name={row.spec.label} size={22} />
-                    </span>
-                    <span className="nt-launcher-agent-text">
-                      <span className="nt-launcher-agent-label">{row.spec.label}</span>
-                      <span className={`nt-launcher-agent-state is-${row.state}`}>
-                        {statusText(row)}
-                      </span>
-                    </span>
-                  </button>
-                  {row.state === 'unknown' ? (
-                    <Tooltip title={t('workspace.launcher.retry')}>
-                      <button
-                        type="button"
-                        className="nt-launcher-retry"
-                        aria-label={t('workspace.launcher.retry')}
-                        disabled={detecting}
-                        onClick={() => void detect(true)}
-                      >
-                        <ReloadOutlined spin={detecting} />
-                      </button>
-                    </Tooltip>
-                  ) : null}
-                </div>
-              )
-            })}
-            {visibleRows.length === 0 && (
-              <div className="nt-launcher-empty">{t('workspace.launcher.noAgents')}</div>
-            )}
-          </div>
-          {detectFailed && (
-            <div className="nt-launcher-notice is-warning">
-              <span>{t('workspace.launcher.detectFailed')}</span>
-              <Button
-                size="small"
-                type="link"
-                icon={<ReloadOutlined />}
-                loading={detecting}
-                onClick={() => void detect(true)}
+        <div className="nt-launcher-header">
+          <span className="nt-launcher-title">{t('workspace.launcher.title')}</span>
+          <button
+            type="button"
+            className="nt-launcher-close"
+            aria-label={t('common.close')}
+            title={t('common.close')}
+            onClick={handleClose}
+          >
+            <CloseOutlined />
+          </button>
+        </div>
+        <div
+          className={`nt-launcher${selected === 'blank' ? ' is-blank' : ''}`}
+          onKeyDown={handleContainerKeyDown}
+        >
+          <aside className="nt-launcher-rail">
+            <Input
+              ref={searchRef}
+              className="nt-launcher-search"
+              prefix={<SearchOutlined />}
+              placeholder={t('workspace.launcher.searchAgents')}
+              value={agentQuery}
+              allowClear
+              onChange={(e) => setAgentQuery(e.target.value)}
+            />
+            <div className="nt-launcher-agent-list">
+              <button
+                type="button"
+                className={`nt-launcher-agent-row is-blank-row${selected === 'blank' ? ' is-active' : ''}`}
+                onClick={selectBlank}
               >
-                {t('workspace.launcher.retry')}
+                <span className="nt-launcher-agent-icon">
+                  <CodeOutlined />
+                </span>
+                <span className="nt-launcher-agent-text">
+                  <span className="nt-launcher-agent-label">{t('workspace.launcher.blank')}</span>
+                </span>
+              </button>
+              {visibleRows.map((row) => {
+                const enabled = canLaunchRow(row)
+                const isActive = selected === row.spec.id
+                return (
+                  <div
+                    key={row.spec.id}
+                    className={`nt-launcher-agent-wrap${isActive ? ' is-active' : ''}${
+                      enabled ? '' : ' is-disabled'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className={`nt-launcher-agent-row${isActive ? ' is-active' : ''}`}
+                      disabled={!enabled}
+                      title={row.spec.label}
+                      onClick={() => selectAgent(row)}
+                    >
+                      <span className="nt-launcher-agent-icon">
+                        <LaunchAgentMark agentId={row.spec.id} name={row.spec.label} size={22} />
+                      </span>
+                      <span className="nt-launcher-agent-text">
+                        <span className="nt-launcher-agent-label">{row.spec.label}</span>
+                        <span className={`nt-launcher-agent-state is-${row.state}`}>
+                          {statusText(row)}
+                        </span>
+                      </span>
+                    </button>
+                    {row.state === 'unknown' ? (
+                      <Tooltip title={t('workspace.launcher.retry')}>
+                        <button
+                          type="button"
+                          className="nt-launcher-retry"
+                          aria-label={t('workspace.launcher.retry')}
+                          disabled={detecting}
+                          onClick={() => void detect(true)}
+                        >
+                          <ReloadOutlined spin={detecting} />
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                )
+              })}
+              {visibleRows.length === 0 && (
+                <div className="nt-launcher-empty">{t('workspace.launcher.noAgents')}</div>
+              )}
+            </div>
+            {detectFailed && (
+              <div className="nt-launcher-notice is-warning">
+                <span>{t('workspace.launcher.detectFailed')}</span>
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<ReloadOutlined />}
+                  loading={detecting}
+                  onClick={() => void detect(true)}
+                >
+                  {t('workspace.launcher.retry')}
+                </Button>
+              </div>
+            )}
+            <div className="nt-launcher-rail-footer">
+              <Button type="text" size="small" icon={<SettingOutlined />} onClick={openAgentSettings}>
+                {t('workspace.launcher.settings')}
               </Button>
             </div>
-          )}
-          <div className="nt-launcher-rail-footer">
-            <Button type="text" size="small" icon={<SettingOutlined />} onClick={openAgentSettings}>
-              {t('workspace.launcher.settings')}
-            </Button>
-          </div>
-        </aside>
+          </aside>
 
-        <section className="nt-launcher-main">
-          {renderRightPane()}
-          <footer className="nt-launcher-footer">
-            <span className="nt-launcher-footer-hint">{t('workspace.launcher.blankShortcut')}</span>
-            <Button
-              type="primary"
-              loading={launching}
-              disabled={selected !== 'blank' && !canLaunchAgent}
-              onClick={() => void (selected === 'blank' ? launchBlank() : launchAgent())}
-            >
-              {t('workspace.launcher.launch')}
-            </Button>
-          </footer>
-        </section>
-      </div>
-    </Modal>
+          <section className="nt-launcher-main">
+            {renderRightPane()}
+            <footer className="nt-launcher-footer">
+              <span className="nt-launcher-footer-hint">{t('workspace.launcher.blankShortcut')}</span>
+              <Button
+                type="primary"
+                loading={launching}
+                disabled={selected !== 'blank' && !canLaunchAgent}
+                onClick={() => void (selected === 'blank' ? launchBlank() : launchAgent())}
+              >
+                {t('workspace.launcher.launch')}
+              </Button>
+            </footer>
+          </section>
+        </div>
+      </div>,
+      document.body
+    )
   )
 }

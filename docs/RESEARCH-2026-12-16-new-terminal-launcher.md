@@ -1,6 +1,6 @@
 # 新建终端启动器调研（参考 Orac AgentLaunchPicker）
 
-> 状态：**P0 + P3a 已实现并完成自动化验收（2026-12-17）；GUI/打包版交互验收待补，见 §14**
+> 状态：**P0 + P3a + 非模态/无回车修订已实现，并通过自动化与 dev GUI 验收（2026-12-17）；打包版与完整重启矩阵待补，见 §14/§15**
 > 日期：2026-12-16（第三轮补充完整）；2026-12-17（完整智能体目录与实施修正）
 > 参考对象：`D:/Orac`（截图来源；以 Orac 源码为准）
 > 已确认决策：**只做「启动终端」，不做「启动聊天」；尽量不引入新依赖；现有工作区/会话记忆必须完整保留。**
@@ -14,12 +14,12 @@
 ## 0. 结论摘要（先看这里）
 
 1. **Orac 启动 CLI 的真实方式**：先创建 shell 终端，等 shell 就绪后再把 `launchCommand` 写入 PTY；不是直接 spawn CLI。CLI 退出后 shell 仍在，面板生命周期与普通终端一致。
-2. **本机实测**：OpenTerminal 现有 `@lydell/node-pty` 在 Windows 下可以直接 spawn `claude.cmd` / `codex.cmd` / `opencode.cmd` / `pi.cmd` / `kimi.exe`（版本命令均正常退出）；也实测了「先起 `powershell.exe`，立即 `write('echo ...\r')`」可以正常执行。两条路都技术可行，推荐 **shell + 启动命令写入**（与 Orac 一致）。
+2. **本机实测与后续修订**：两条启动路都技术可行。初版采用 shell + 立即写入；针对用户反馈的额外回车与启动流畅性，现改为 **Windows 默认 PowerShell/cmd 通过 shell argv 直接执行结构化 startup**，不再模拟输入；显式自定义 shellArgs 与 POSIX 仍保留写入路径。CLI 退出后 shell 均保留，详见 §15。
 3. **CLI 参数已逐家核实**（本机安装版本）：Kimi 只有 `-m/--model`、无 effort；Claude 有 `--model` + `--effort low|medium|high|xhigh|max`；Codex 有 `-m/--model`、effort 走 `-c model_reasoning_effort=...`；OpenCode 是 `-m provider/model`；Pi 是 `--model provider/id` + `--thinking`；Command Code 有 `-m/--effort`；mcode（MiniMax Code）**没有** model/effort 命令行参数。
 4. **模型来源**：Orac 对 Claude/Codex 用 CLI 探测 + 静态种子；OpenCode/Pi 依赖 provider 列表；Kimi 在 Orac 的新标签选择器里没有模型目录（只有 CLI 默认/配置）。OpenTerminal 可复用 P5 的 kimi/mcode/opencode 配置读取作为模型来源。
 5. **「更新不影响对话框」**：Orac 靠独立 terminal daemon + Rust PTY host 持有 PTY，Electron 升级/重启后重新 attach；Windows 把运行时复制到 `%LOCALAPPDATA%` 躲过安装目录覆盖；升级时 live handover 迁移活会话；进程内未托管会话则暂缓自动安装。OpenTerminal 当前 PTY 全在 Electron 主进程，更新必杀会话，这是独立的大工程（建议单列 P3）。
 6. **工作区记忆**：`session.json` 只存布局 + 每面板 cwd + 模式 + `lastLocalCwd`，不存活进程。启动器改造必须继续走 `createSession(cwd)` → `addPanel`，boot 兜底不弹启动器，启动器状态不进快照。
-7. **启动器架构（自检补充）**：`createTabActions` 是模块级函数、渲染在 dockview 的独立 slot 里，拿不到 Workspace 的 `addTerminal`；必须用一个模块级 zustand store + 单例 Modal 承接「打开启动器」，并把落位（`referenceGroup` / `referencePanel + direction`）作为参数传回 `addTerminal`。否则标签栏「＋」无法接入，且会丢失「在当前组内新建」的语义。
+7. **启动器架构（自检补充）**：`createTabActions` 是模块级函数、渲染在 dockview 的独立 slot 里，拿不到 Workspace 的 `addTerminal`；必须用一个模块级 zustand store + 单例启动器承接请求，并把落位（`referenceGroup` / `referencePanel + direction`）作为参数传回 `addTerminal`。初版的居中 Modal 已按后续反馈改为**入口锚定的非模态面板**：store 只保存序列化 rect，没有遮罩或焦点陷阱，Esc/外部点击关闭，详见 §15。
 8. **面板标题（自检补充）**：智能体启动的面板标题应设为智能体名（P0 不带模型），不能用 `nextTerminalTitle` 的自动编号；`retitleAutoTitles` 只改写自动编号标题，非自动标题会保留（`src/shared/terminalTitle.ts:128-139`）。
 9. **CLI 解析（自检补充）**：打包版 GUI 进程的 PATH 可能与终端不同；检测要覆盖 P5 已知目录（kimi `~/.kimi-code/bin`、npm `%APPDATA%\npm`、mcode `~/.minimax-code`），解析到绝对路径时按 shell 用 `& '...'`（PowerShell）/ `'...'`（bash）/ `"..."`（cmd）调用，不能假设命令名一定在 PATH。
 10. **配置型 CLI（自检补充）**：mcode 没有 model/effort 命令行参数、Kimi 没有 effort 参数；启动器不能假装能设置它们，更不能为了「选模型」偷偷改写用户配置文件。应显示「使用配置文件默认值」并提供 P5 配置页入口。
@@ -189,7 +189,7 @@ Orac 跨平台文档明确写着：`--shell` 决定终端是什么 shell；`--co
 
 ---
 
-## 5. 建议设计（修订版）
+## 5. 建议设计（初版调研；实际行为以 §15 的后续修订为准）
 
 ### 5.1 原则
 
@@ -198,7 +198,7 @@ Orac 跨平台文档明确写着：`--shell` 决定终端是什么 shell；`--co
 - **只做终端**：不出现「启动聊天」，不做聊天可用性状态。
 - **所有入口统一**：新建按钮、IconRail＋、标签栏＋、分屏菜单都先打开同一个启动器；「空白终端」行为与当前 `addTerminal` 完全一致。
 
-### 5.2 启动方式（修订：推荐 shell + 启动命令）
+### 5.2 启动方式（初版方案，已由 §15 修订）
 
 **方案 B（推荐，Orac 同款）**：创建普通 shell PTY，然后把启动命令写入终端。
 
@@ -296,7 +296,7 @@ export function filterLaunchModels(models, query): LaunchModel[]
 - 纯函数可注入 `env/homeDir/platform/pathEnv` 测试；kimi/mcode/opencode 直接复用 P5 探测结果（`cliAvailable`/`cliPaths`）。
 - 新增 IPC 同步：`src/shared/ipc.ts` 枚举、`src/main/ipc.ts` handler（走统一 sender 校验）、`src/preload/index.ts`、`src/shared/api.ts`、渲染层 stub `src/renderer/src/main.tsx`；`tests/.ipc-channels.cjs` 是构建产物，注意重建。
 
-### 5.5 界面组件与交互（自检后修订）
+### 5.5 界面组件与交互（初版方案，非模态修订见 §15）
 
 **架构（关键）**：`createTabActions` 是 `Workspace.tsx` 的模块级函数，渲染在 dockview 的独立 header slot 里，**拿不到 `Workspace` 的 `addTerminal`**。因此不能用「把 launcher 作为子组件传进去」的方式。方案：
 
@@ -623,12 +623,12 @@ Orac 的 PTY 不在 Electron 主进程里，而在独立的 **terminal daemon**�
 | `src/shared/agentLaunch.ts`（新） | 零 import 纯模块：agent 表、模型种子、力度/argv、shell 引号、搜索过滤 |
 | `tests/agent-launch.mjs`（新） | 直连共享模块的离线测试；按现有方式加入 `package.json` 的 `test` 链 |
 | `src/shared/i18n/dicts/{zh-CN,zh-TW,en,ja}/workspace.ts` | 新文案（四语言键集一致，无空串） |
-| `src/renderer/src/workspace/newTerminalLauncherStore.ts`（新） | 模块级 zustand store：`open/placement/request/close` |
-| `src/renderer/src/workspace/NewTerminalLauncher.tsx`（新） | 单例 Modal 启动器 UI（antd + 现有图标，无新依赖） |
+| `src/renderer/src/workspace/newTerminalLauncherStore.ts`（新） | 模块级 zustand store：`open/placement/anchor/request/close`，锚点仅序列化 rect |
+| `src/renderer/src/workspace/NewTerminalLauncher.tsx`（新） | 单例入口锚定非模态启动器（antd + 现有图标，无新依赖），无遮罩/焦点陷阱 |
 | `src/renderer/src/workspace/Workspace.tsx` | 统一新建入口；`addTerminal(placement, launch?)`；boot 兜底不弹启动器；标签栏「＋」走 store；智能体标题 |
 | `src/shared/ipc.ts` / `src/shared/api.ts` / `src/preload/index.ts` / `src/main/ipc.ts` | CLI 探测 IPC `AGENT_LAUNCH_DETECT`（invoke，三态返回） |
 | `src/main/agentLaunchDetect.ts`（新） | 按 `LAUNCH_AGENTS` 探测 PATH/P5 已知目录；30–60s 缓存；可注入测试上下文 |
-| `src/main/pty.ts` | `PtyCreateOptions.startup?: { executable, args }`；`spawn` 后用 `buildStartupCommand` 写入；写失败清理并抛错 |
+| `src/main/pty.ts` / `src/main/shellIntegration.ts` | 结构化 startup；Windows 默认 PowerShell/cmd 经 argv 直启，integration 与 startup 合并；显式 shellArgs/POSIX 保留写入及失败清理 |
 | `src/renderer/src/main.tsx` | 浏览器 stub 同步新 API |
 | `workspace.css`（或新 css） | 启动器样式，仅 `var(--ot-*, 兜底)` |
 | `AGENTS.md` / `CHANGELOG*.md` | 按「改了文档记录的行为就更新文档」的规则补硬规则；发布时四语言 changelog |
@@ -672,7 +672,7 @@ Orac 的 PTY 不在 Electron 主进程里，而在独立的 **terminal daemon**�
 | # | 问题 | 默认决策 | 理由 | 可改 |
 |---|---|---|---|---|
 | 1 | 智能体目录 | **46 家独立 CLI**，与 Orac 当前目录对齐；排除 Orac 专有的 Agent Teams | 用户交叉审核确认不能只取本机 8 家；安装状态与目录支持分离 | 仅随 Orac 目录同步扩充 |
-| 2 | 启动方式 | **方案 B：shell + 结构化 startup** | 与 Orac 一致；CLI 退出后 shell 保留；实测 PS/cmd/Git Bash 均正常 | 否（A 仅备选） |
+| 2 | 启动方式 | **Windows 默认 shell 经 argv 执行结构化 startup；其它场景保留写入** | 消除输入竞争与额外回车；CLI 退出后 shell 保留；实测 PowerShell/cmd/Kimi 均正常 | 否 |
 | 3 | 提示词 P0 范围 | **只对 argv 型 CLI 开放**；Kimi/OpenClaw 的 after-start 延后 | after-start 需要就绪检测，Orac 在这块坑多 | 是 |
 | 4 | 模型来源 | kimi/opencode/minimax-code 用 **P5 配置**；Claude/Codex/Gemini/Cursor/Grok/CodeBuddy 用 Orac 静态种子；其余用默认模型；动态探测放 P1 | 完整目录与参数能力分离；不新增依赖；不伪造模型 | 是 |
 | 5 | 默认选中 | **空白终端**；每个 agent 记住上次模型/力度（localStorage） | 最安全；不会误启动智能体 | 是 |
@@ -680,7 +680,7 @@ Orac 的 PTY 不在 Electron 主进程里，而在独立的 **terminal daemon**�
 | 7 | 图标资产 | **复用 `@lobehub/icons` + `assets/usage`** | 已是依赖，无新增；覆盖 Kimi/Claude/Codex/OpenCode/Pi/Minimax/Command Code | 否 |
 | 8 | 「更新不影响对话框」 | **本轮 P3a：手动安装前活会话确认；P3b 单独立项；P3c 不做** | 当前只有手动安装入口；真正的跨更新存活需要独立 daemon | 是（P3b 是否提前） |
 | 9 | Windows shell 覆盖 | P0 保证默认 PowerShell；cmd/Git Bash 已实测；重 profile 标「实验性」 | 不阻塞主线；后续按反馈补 | 是 |
-| 10 | 启动器形态 | **居中 Modal**（antd，无新依赖） | dockview slot 锚定复杂；Modal 最稳；后续可换下拉 | 是 |
+| 10 | 启动器形态 | **入口锚定非模态面板**（自渲染 + portal，无新依赖） | 无遮罩；保留底层工作区交互；按用户反馈修订 | 是 |
 | 11 | 是否加设置项 | **P0 不加**；靠 Shift+点击逃生口；P1 再考虑开关 | 少改 settings schema/sanitize/测试 | 是 |
 | 12 | 标题是否带模型 | **只显示智能体名**；模型在面板内可见 | 模型名可能很长；标题稳定 | 是 |
 | 13 | mcode/Kimi 配置型 UX | **显示「使用配置文件默认值」+「去配置」；不改写配置** | 改用户配置风险高；P5 已有配置页 | 否 |
@@ -852,10 +852,33 @@ Orac 的 PTY 不在 Electron 主进程里，而在独立的 **terminal daemon**�
 - 本机 9 家已安装 CLI（Claude、Codex、OpenCode、MiniMax Code、Pi、Gemini、Command Code、Kimi、OpenClaw）逐一通过新 startup 链路执行 `--version`：版本输出正常，退出后 shell 仍存活。版本冒烟不是 46 家交互界面的全部实测。
 - 目录、模型种子与参数映射抽查已对照 Orac 当前源码，CodeBuddy 的 `default-model` 等 id 是稳定别名，不是虚构模型。
 
-### 待人工验收
+### 验收补充与剩余
 
-- 启动器 GUI 点击、模型/力度实际选择、智能体面板创建及各入口落位。
-- 开发实例关闭/重启后的布局、各面板 cwd、工作区模式和 `lastLocalCwd`；本轮由结构回归测试守护，尚未完成真实 GUI 重启矩阵。
-- unpacked 打包版的 GUI PATH、Kimi/npm/mcode 检测与启动，以及 Shift+点击逃生口。
+- 后续 dev GUI 验收已完成启动器真实鼠标/键盘操作、Esc/外部点击关闭、Kimi 面板创建与无补回车启动；证据见 §15。
+- 开发实例关闭/重启后的布局、各面板 cwd、工作区模式和 `lastLocalCwd` 由结构回归测试守护，完整真实 GUI 重启矩阵尚未执行。
+- unpacked 打包版的 GUI PATH、Kimi/npm/mcode 检测与启动，以及 Shift+点击逃生口仍待复测。
 
 P3b daemon、P3c live handover、逐家动态模型探测、after-start 提示词不在本轮已落地范围内。发布版本、打 tag 和更新通道均未执行。
+
+---
+
+## 15. 后续修订：非模态面板与无回车启动（2026-12-17）
+
+### 实际行为
+
+- 启动器从 antd 居中 Modal 改为 `createPortal(document.body)` 的入口锚定非模态面板。`newTerminalLauncherAnchor.ts` 负责 rect 序列化、下/上方展开、右侧对齐与视口夹紧；store 不保存 DOM 节点或 React event。
+- 无遮罩、无 `aria-modal`、无焦点陷阱；外部 pointerdown 不拦截底层点击，Esc 关闭，窗口 resize 重新夹紧。重开保留上次检测行并后台非强制刷新，首开也不等待 detection 才渲染。
+- 启动请求在途时再次点击任一“＋”不会重置 `launchingRef`、清空输入或重新检测，避免重复创建会话；启动完成后的关闭与下一次打开仍走原有重置路径。
+- Windows 默认 PowerShell/pwsh 使用 `-NoExit -Command <startup>`，cmd 使用 `/K <startup>`，在 shell 自己的 argv 中执行 CLI；不再先写一行命令再等待 shell 读取。未显式传 `shellArgs` 才走该路径，自定义 shellArgs 与 POSIX 保持原写入路径。
+- Shell Integration 开启时，prompt/cwd hook 与 startup 合并到同一个 `-Command` 或 `/K`。同时修复了 PowerShell hook 用空格拼接语句造成的 `-Command` 解析错误，现用换行分隔。
+- cmd 的 `/K` 使用原始命令行，避免 node-pty 将内层双引号转成 cmd 无法解析的 `\"`；cmd 自身会破坏的引号形状回退到写入路径。结构化校验、拒绝控制字符、日志不含 prompt 的边界保持不变。
+- 工作区记忆未改：锚点/open/prompt 不进 `session.json`，布局、mode、每面板 cwd、`lastLocalCwd` 与 boot 时机保持原契约。
+
+### 主代理独立验收
+
+- `node tests/agent-startup.mjs`：56 项断言通过。真实 PowerShell（加载完整 profile）与 cmd 均无额外输入执行 marker 并保留 shell；Shell Integration 两种 shell 合并命令实跑通过；argv 路径没有 `pty.write`。
+- `node tests/workspace-launcher.mjs`、`node tests/new-terminal-launcher-view.mjs`、`node tests/css-theme-vars.mjs`：通过；workspace-launcher 另锁定启动在途时的 requestId 重入保护，渲染层类型检查通过。
+- `npm test`：68 个离线测试、69 步测试链全部通过。
+- `npm run build`：主/preload/renderer 构建成功，worker artifact 9/9 通过。
+- 独立 dev 实例经 CDP 真实派发鼠标/键盘事件：面板无遮罩并显示空白终端 + 46 家；Esc 与外部点击关闭；选择 Kimi 并点击「启动终端」后直接进入 Kimi 欢迎界面。新主进程复测无启动命令回显、无补回车。
+- 尚未完成：unpacked 打包版 PATH/启动复测，以及完整的真实 GUI 重启恢复矩阵。原生 Chat、CLI 对话续聊和 daemon 活进程恢复不在本轮启动修复内。
