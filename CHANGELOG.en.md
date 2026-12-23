@@ -1,5 +1,29 @@
 # OpenTerminal Changelog
 
+## v1.0.40 - 2026-12-23
+
+Adds native Kimi chat (ACP) and a redesigned new-terminal launcher with a working-directory picker, fixes inconsistent tab-close confirmation, and makes Plans the default section of the Usage workspace (also includes the v1.0.39 hotfix, which was tagged without being published).
+
+### New: Native Kimi chat
+- Pick a chat-capable agent in the launcher and click "Launch Chat" to open a native conversation panel (currently Kimi; requires Kimi Code CLI 2.5.0 or newer)
+- Supports Markdown rendering, code blocks, tool-call summaries, thinking content, and context usage; permission requests and questions sit docked above the composer
+- Switch permission mode, model, and thinking effort beside the composer; reopen after closing a tab to resume from session history
+
+### New & improved: New-terminal launcher
+- Centralized detection and launch for 46 popular agent CLIs, installed-first sorting, search, and pre-launch model and effort selection
+- New top quick-action bar: default shell (PowerShell), CMD, blank terminal, SSH, and agent settings in one click
+- New "Working directory" picker: choose a startup folder with the native directory dialog or reset to the default; local terminals, agent terminals, and native chats all start in the chosen folder instead of the home directory by default
+- Removed the pre-filled "Prompt" field from the launcher — type directly once the session opens
+
+### Improved: Tab bar & Usage workspace
+- Compact rounded tab strip with icons for local terminals, agents, and SSH; agent tabs show their brand mark
+- "Plans" is now the first tab in the Usage workspace and its default view
+
+### Fixes
+- Fixed an issue where "Close Others" / "Close to the Right" from a chat tab's context menu bypassed close confirmation for terminal tabs
+- Fixed pure chat tabs being treated as local terminals in batch-close confirmation; there is now a single shared confirmation dialog instead of stacked ones
+- Includes the v1.0.39 hotfix: restored provider brand icons in the Plans "Add account" dropdown (previously shown as letter placeholders)
+
 ## v1.0.39 - 2026-12-16
 
 Hotfix for v1.0.38, fixing the provider icons on the Plans page.
