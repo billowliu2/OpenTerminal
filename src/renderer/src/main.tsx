@@ -325,6 +325,27 @@ if (typeof window !== 'undefined' && !window.api) {
     }),
     agentConfigListModels: async () => ({ ok: false, message: 'browser-unavailable' }),
     agentConfigTestModel: async () => ({ ok: false, message: 'browser-unavailable' }),
+    agentChatCapabilities: async () => [],
+    agentChatOpen: async () => ({
+      ok: false,
+      reason: 'browser-unavailable',
+      message: 'browser-unavailable'
+    }),
+    agentChatPrompt: async () => ({
+      ok: false,
+      reason: 'not-open',
+      message: 'browser-unavailable'
+    }),
+    agentChatCancel: async () => undefined,
+    agentChatPermissionRespond: async () => undefined,
+    agentChatQuestionRespond: async () => undefined,
+    agentChatSetConfig: async () => ({
+      ok: false,
+      reason: 'unavailable',
+      message: 'browser-unavailable'
+    }),
+    agentChatClose: async () => undefined,
+    onAgentChatEvent: () => noop,
     listLayouts: async () => [],
     getLayout: async () => null,
     saveLayout: async () => undefined,

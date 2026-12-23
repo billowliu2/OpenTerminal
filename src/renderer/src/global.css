@@ -50,6 +50,19 @@
   --ot-stack-cache: #3d4189;
   --ot-stack-input: #767ae4;
   --ot-stack-output: #b0b3ff;
+  --ot-chat-canvas: #181818;
+  --ot-chat-faint: #8a8a8a;
+  --ot-chat-hint: #8a8a8a;
+  --ot-chat-user-surface: rgba(255, 255, 255, 0.07);
+  --ot-chat-user-border: rgba(255, 255, 255, 0.08);
+  --ot-chat-code-surface: rgba(255, 255, 255, 0.04);
+  --ot-chat-code-border: rgba(255, 255, 255, 0.08);
+  --ot-chat-inline-code-surface: rgba(255, 255, 255, 0.07);
+  --ot-chat-inline-code-border: rgba(255, 255, 255, 0.1);
+  --ot-chat-composer-surface: rgba(255, 255, 255, 0.04);
+  --ot-chat-composer-border: rgba(255, 255, 255, 0.1);
+  --ot-chat-approval-surface: rgba(255, 255, 255, 0.04);
+  --ot-chat-link: #58a6ff;
   color-scheme: dark;
 }
 

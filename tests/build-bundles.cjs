@@ -132,7 +132,12 @@ const BUNDLES = [
     entry: 'src/main/usage/localUsage.ts',
     out: 'tests/.usage-local-usage.cjs',
     external: ['electron']
-  }
+  },
+  // Native agent chat (ACP): the transport peer is transport-agnostic and the
+  // service is driven with in-memory PassThrough streams and an injected
+  // broadcastImpl; `electron` stays external (imported only by index.ts).
+  { entry: 'src/main/agentChat/acpPeer.ts', out: 'tests/.agent-chat-acp.cjs' },
+  { entry: 'src/main/agentChat/service.ts', out: 'tests/.agent-chat-service.cjs', external: ['electron'] }
 ]
 
 for (const { entry, out, format = 'cjs', external = [], alias = {} } of BUNDLES) {

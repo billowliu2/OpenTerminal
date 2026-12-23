@@ -29,21 +29,28 @@ import {
   buildAgentLaunchSelection,
   buildModelChoices,
   canLaunchRow,
+  chatStateFor,
+  chatSupportedByState,
   effortOptionsForModel,
   filterLaunchAgentRows,
+  launcherKeyAction,
   loadRememberedSelections,
   moveAgentSelection,
   moveModelSelection,
   p5AgentForLaunchAgent,
   promptCheckForSpec,
   promptErrorKey,
+  promptRuleFor,
   resolveInitialSelection,
   rowsFromDetections,
   sanitizeRememberedSelections,
   saveRememberedSelections,
   sortLaunchAgentRows,
+  thinkingOptionsFor,
   updateRememberedSelection
 } from '../src/renderer/src/workspace/newTerminalLauncherView.ts'
+import { buildLaunchArgs } from '../src/shared/agentLaunch.ts'
+import { AGENT_CHAT_MAX_PROMPT_LENGTH, NATIVE_CHAT_AGENTS } from '../src/shared/agentChat.ts'
 import {
   LAUNCHER_GAP,
   LAUNCHER_MARGIN,
@@ -264,6 +271,22 @@ console.log('[P5 models] kimi')
   eq(choices.models[0].efforts, [], 'kimi carries no efforts')
   eq(choices.defaultModel, 'acme/kimi-k2', 'config default_model preselects the matching alias')
   eq(choices.showEffort, false, 'kimi never shows an effort row')
+  const kimiChatIdConfig = {
+    ...kimiConfig,
+    providers: [
+      {
+        ...kimiConfig.providers[0],
+        name: 'Acme',
+        models: [
+          { ...kimiConfig.providers[0].models[0], alias: 'kimi-k2', id: 'kimi-k2' }
+        ]
+      }
+    ]
+  }
+  const kimiChatChoices = buildModelChoices(spec('kimi'), kimiChatIdConfig)
+  eq(kimiChatChoices.models[0].id, 'kimi-k2', 'kimi chatId fixture keeps the alias as id')
+  eq(kimiChatChoices.models[0].chatId, 'Acme/kimi-k2', 'kimi model chatId is provider/alias')
+  ok(!('chatId' in choices.models[0]), 'slash-containing aliases get no chatId (contract rejects them)')
   eq(choices.selectable, true, 'kimi model selection is enabled')
   eq(effortOptionsForModel(choices, 'acme/kimi-k2'), [], 'no effort options even when the model declares supportEfforts')
   const initial = resolveInitialSelection(choices, undefined)
@@ -488,6 +511,36 @@ console.log('[i18n] four dictionaries: identical launcher keys, no empty strings
   // Brand names are not translated: labels stay as-is across dictionaries (checked
   // through the shared catalogue, which the dictionaries never duplicate).
   ok(LAUNCH_AGENTS.every((agent) => !(`workspace.launcher.agent.${agent.id}` in zhCN)), 'agent labels come from the shared catalogue, not dictionaries')
+
+  const chatKeys = (dict) =>
+    Object.keys(dict)
+      .filter((key) => key.startsWith('workspace.chat.'))
+      .sort()
+  const chatBase = chatKeys(zhCN)
+  const CHAT_REQUIRED = [
+    'tabTitle', 'emptyTitle', 'emptyDesc', 'composerPlaceholder', 'send', 'stop', 'starting',
+    'ready', 'streaming', 'closed', 'retry', 'newConversation', 'sessionMissing', 'cliMissing',
+    'openFailed', 'model', 'thinking', 'thinkingDefault', 'mode', 'permissionTitle',
+    'permissionDetail', 'permissionTimeout', 'permissionResolved', 'questionSubmit',
+    'questionCancel', 'tools', 'thought', 'usage', 'contextLabel', 'copyFailed'
+  ].map((name) => `workspace.chat.${name}`)
+  for (const key of CHAT_REQUIRED) ok(key in zhCN, `zh-CN defines ${key}`)
+  for (const [lang, dict] of Object.entries(DICTS)) {
+    eq(chatKeys(dict), chatBase, `${lang} has the same workspace.chat.* key set`)
+    const empty = chatBase.filter((key) => (dict[key] ?? '').trim() === '')
+    eq(empty, [], `${lang} has no empty chat strings`)
+  }
+  const NEW_LAUNCHER = [
+    'launchTerminal', 'launchChat', 'chatSupported', 'chatNeedsUpdate', 'chatUnsupported',
+    'chatDetecting', 'thinking', 'promptChatPlaceholder', 'promptChatHint', 'promptIgnoredForTerminal', 'launch'
+  ].map((name) => `workspace.launcher.${name}`)
+  for (const [lang, dict] of Object.entries(DICTS)) {
+    const empty = NEW_LAUNCHER.filter((key) => !(key in dict) || (dict[key] ?? '').trim() === '')
+    eq(empty, [], `${lang} defines every new launcher key with a non-empty string`)
+  }
+  eq(zhCN['workspace.chat.tabTitle'], '{agent} 聊天', 'tabTitle keeps the {agent} placeholder')
+  eq(zhCN['workspace.chat.emptyTitle'], '开始与 {agent} 聊天', 'emptyTitle matches Orac wording')
+  eq(en['workspace.chat.tabTitle'], '{agent} Chat', 'English tab title is "{agent} Chat"')
 }
 
 console.log('[anchor] serialization, placement and clamping')
@@ -571,6 +624,33 @@ console.log('[non-modal] launcher component structure')
     !/detect\(true\)/.test(openReset),
     'opening never forces a detection probe (45s main-process cache is reused)'
   )
+  ok(
+    source.includes('className="nt-launcher-btn-terminal"') &&
+      source.includes('className="nt-launcher-btn-chat"') &&
+      source.includes("onLaunch(placement, selection, isChat ? 'chat' : 'terminal', cwd || undefined)") &&
+      source.includes("onLaunch(placement, undefined, 'terminal', cwd || undefined)"),
+    'footer renders terminal + chat buttons and onLaunch carries the mode argument'
+  )
+  ok(
+    source.includes('agentChatCapabilities') && source.includes('normalizeChatCapabilities'),
+    'capabilities are probed defensively through window.api.agentChatCapabilities'
+  )
+  const rowStart = source.indexOf('{visibleRows.map((row) => {')
+  const rowBlock = source.slice(rowStart, source.indexOf('nt-launcher-retry', rowStart))
+  ok(
+    rowStart >= 0 &&
+      rowBlock.includes('chatStateFor(row, chatCaps[row.spec.id])') &&
+      /nt-launcher-agent-text[\s\S]*nt-launcher-chat-state[\s\S]*nt-launcher-agent-chevron/.test(rowBlock) &&
+      (source.match(/nt-launcher-chat-state/g) || []).length === 1,
+    'agent rows show the chat state in the sub-text slot (no separate right-side element)'
+  )
+  ok(
+    !source.includes('nt-launcher-prompt') &&
+      !source.includes('Input.TextArea') &&
+      !source.includes('setPrompt') &&
+      !source.includes('promptIgnoredForTerminal'),
+    'launcher prompt input removed: no prompt textarea and no prompt state in launcher UI'
+  )
 }
 
 console.log('[keyboard] Enter on a button is left to the browser, never the global launch')
@@ -584,14 +664,113 @@ console.log('[keyboard] Enter on a button is left to the browser, never the glob
   )
   ok(source.includes("target.closest('button')"), 'keydown handler tests target.closest(\'button\')')
   const enterBlock = source.slice(source.indexOf("event.key === 'Enter' && !event.shiftKey"), source.indexOf('ArrowDown'))
-  ok(enterBlock.includes('if (onButton) return'), 'Enter path returns early for button targets before preventDefault')
   ok(
-    enterBlock.indexOf('if (onButton) return') < enterBlock.indexOf('event.preventDefault()'),
+    enterBlock.includes('if (onButton && !event.ctrlKey) return'),
+    'Enter path returns early for plain-Enter button targets before preventDefault'
+  )
+  ok(
+    enterBlock.indexOf('if (onButton && !event.ctrlKey) return') < enterBlock.indexOf('event.preventDefault()'),
     'button guard precedes global preventDefault/launch'
   )
-  const ctrlBlock = source.slice(source.indexOf("event.key === 'Enter' && event.ctrlKey"), source.indexOf("event.key === 'Escape'"))
-  ok(ctrlBlock.includes('launchBlank()') && !ctrlBlock.includes('onButton'), 'Ctrl+Enter stays a direct blank launch, independent of button focus')
+  const enterActionBlock = source.slice(source.indexOf('const action = launcherKeyAction'), source.indexOf("event.key === 'ArrowDown'"))
+  ok(
+    enterActionBlock.includes('launcherKeyAction(selected, chatSupported, event.ctrlKey)') &&
+      enterActionBlock.includes("launchAgent('chat')") &&
+      enterActionBlock.includes("launchAgent('terminal')"),
+    'Enter/Ctrl+Enter dispatch through launcherKeyAction to chat/terminal'
+  )
+  ok(
+    enterBlock.includes('if (onButton && !event.ctrlKey) return') &&
+      enterActionBlock.includes('launcherKeyAction(selected, chatSupported, event.ctrlKey)'),
+    'plain Enter on a button is left native; Ctrl+Enter stays a direct launch'
+  )
   ok(source.includes("event.key === 'Escape'"), 'Escape handling remains')
+}
+
+console.log('[chat] state, prompt rule, key action and chat selection')
+{
+  const kimiRow = { spec: spec('kimi'), state: 'installed', installed: true, commandPath: 'kimi' }
+  const claudeRow = { spec: spec('claude'), state: 'installed', installed: true, commandPath: 'claude' }
+  const missingKimi = { spec: spec('kimi'), state: 'not-installed', installed: false }
+
+  eq(chatStateFor(kimiRow), 'unknown', 'installed chat agent without a capability probe reads as unknown (detecting)')
+  eq(chatStateFor(kimiRow, { id: 'kimi', state: 'supported' }), 'supported', 'probe supported state is kept')
+  eq(chatStateFor(kimiRow, { id: 'kimi', state: 'needs-update' }), 'needs-update', 'probe needs-update state is kept')
+  eq(chatStateFor(claudeRow), 'unsupported', 'non-chat agent is unsupported')
+  eq(chatStateFor(missingKimi, { id: 'kimi', state: 'supported' }), 'hidden', 'uninstalled row hides the chat state')
+  eq(chatStateFor(undefined), 'hidden', 'no row hides the chat state')
+  ok(chatSupportedByState('supported') && chatSupportedByState('unknown'), 'supported + unknown allow the chat button')
+  ok(!chatSupportedByState('needs-update') && !chatSupportedByState('unsupported') && !chatSupportedByState('hidden'), 'needs-update/unsupported/hidden do not')
+
+  eq(promptRuleFor(spec('claude'), false), 'argv', 'argv agents keep the argv prompt rule')
+  eq(promptRuleFor(spec('kimi'), false), 'none', 'kimi without chat hides the prompt box')
+  eq(promptRuleFor(spec('kimi'), true), 'chat', 'kimi with chat takes the chat prompt rule')
+  eq(promptRuleFor(spec('antigravity'), true), 'chat', 'any non-argv spec with chat takes the chat rule')
+
+  eq(launcherKeyAction('blank', true, false), 'blank', 'blank + Enter = blank terminal')
+  eq(launcherKeyAction('blank', true, true), 'blank', 'blank + Ctrl+Enter = blank terminal')
+  eq(launcherKeyAction('kimi', true, false), 'chat', 'chat agent + Enter = chat')
+  eq(launcherKeyAction('kimi', true, true), 'terminal', 'chat agent + Ctrl+Enter = terminal')
+  eq(launcherKeyAction('claude', false, false), 'terminal', 'non-chat agent + Enter = terminal')
+  eq(launcherKeyAction('claude', false, true), 'terminal', 'non-chat agent + Ctrl+Enter = terminal')
+
+  const multiline = 'line1\nline2'
+  eq(promptCheckForSpec(spec('kimi'), multiline, true).ok, true, 'chat rule accepts multi-line prompts')
+  eq(promptCheckForSpec(spec('kimi'), multiline, false).ok, true, 'chat rule defaults off: prompt box hidden, no validation')
+  eq(promptCheckForSpec(spec('claude'), multiline, false).ok, false, 'argv rule still rejects multi-line prompts')
+  eq(promptCheckForSpec(spec('claude'), multiline, true).ok, false, 'argv rule stays argv even when chat is supported')
+  eq(promptCheckForSpec(spec('kimi'), 'x'.repeat(AGENT_CHAT_MAX_PROMPT_LENGTH + 1), true).ok, false, 'chat prompt over limit is rejected')
+  eq(promptCheckForSpec(spec('kimi'), 'x'.repeat(AGENT_CHAT_MAX_PROMPT_LENGTH), true).ok, true, 'chat prompt at limit passes')
+  eq(promptCheckForSpec(spec('kimi'), 'a\x1bb', true).ok, false, 'chat prompt rejects control characters')
+  eq(promptCheckForSpec(spec('kimi'), 'a	b', true).ok, true, 'chat prompt allows newline and tab')
+
+  eq(thinkingOptionsFor(spec('kimi'), false), [], 'thinking row hidden outside chat')
+  eq(thinkingOptionsFor(spec('claude'), true), [], 'non-chat agents get no thinking options')
+  eq(thinkingOptionsFor(spec('kimi'), true), [...NATIVE_CHAT_AGENTS.kimi.thinkingOptions], 'kimi thinking options follow the shared spec')
+
+  const kimiChat = buildAgentLaunchSelection({
+    row: kimiRow,
+    model: 'acme/kimi-k2',
+    prompt: multiline,
+    chatSupported: true,
+    chatModelId: 'acme/kimi-k2',
+    thinking: 'high'
+  })
+  eq(
+    kimiChat,
+    {
+      agentId: 'kimi',
+      commandPath: 'kimi',
+      model: 'acme/kimi-k2',
+      prompt: multiline,
+      chatModelId: 'acme/kimi-k2',
+      thinking: 'high'
+    },
+    'chat selection carries model chatId, thinking and a multi-line prompt'
+  )
+  const badThinking = buildAgentLaunchSelection({
+    row: kimiRow,
+    chatSupported: true,
+    thinking: 'bogus'
+  })
+  eq(badThinking, { agentId: 'kimi', commandPath: 'kimi' }, 'thinking outside the shared options is dropped')
+  const terminalKimi = buildAgentLaunchSelection({ row: kimiRow, chatSupported: false, prompt: multiline, thinking: 'high' })
+  eq(terminalKimi?.prompt, undefined, 'terminal selection never carries a chat prompt')
+  eq(terminalKimi?.thinking, undefined, 'terminal selection never carries thinking')
+  eq(terminalKimi?.chatModelId, undefined, 'terminal selection never carries chatModelId')
+  eq(
+    buildAgentLaunchSelection({ row: kimiRow, chatSupported: true, prompt: 'x'.repeat(AGENT_CHAT_MAX_PROMPT_LENGTH + 1) }),
+    null,
+    'over-limit chat prompt refuses the launch'
+  )
+  const args = buildLaunchArgs(spec('claude'), {
+    model: 'opus',
+    effort: 'high',
+    chatModelId: 'acme/kimi-k2',
+    thinking: 'high'
+  })
+  eq(args, ['--model', 'opus', '--effort', 'high'], 'buildLaunchArgs ignores chatModelId/thinking fields')
+  eq(buildAgentLaunchSelection({ row: claudeRow, model: 'opus', prompt: 'fix bug' })?.prompt, 'fix bug', 'argv prompt still flows through')
 }
 
 if (failed > 0) {

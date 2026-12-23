@@ -392,6 +392,10 @@ if (process.platform === 'win32') {
 }
 
 ptyLayer.killAllPtys()
+// ConPTY teardown is asynchronous: exiting while conhost is still being torn
+// down can leave node stuck in libuv's at-exit join (seen as a hung test that
+// already printed "all checks passed"). Give the kills a moment to land first.
+await new Promise((resolve) => setTimeout(resolve, 800))
 // The killed shells release their cwd handle asynchronously; temp cleanup is
 // best-effort on Windows (an open handle makes rmSync throw EPERM).
 for (const dir of [outDir, userData]) {

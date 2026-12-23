@@ -20,6 +20,14 @@ import type {
 // @ts-expect-error TS5097 — explicit extension for Node's resolver
 import { orderEfforts } from '../../../shared/usage/agentConfig.ts'
 import type { AgentConfigPayload } from '../../../shared/usage/agentConfig.ts'
+import {
+  NATIVE_CHAT_AGENTS,
+  chatModelIdFor,
+  isNativeChatAgentId,
+  validateAgentChatPrompt,
+  type AgentChatCapability
+// @ts-expect-error TS5097 — explicit extension for Node's resolver
+} from '../../../shared/agentChat.ts'
 
 /** localStorage slot holding per-agent model/effort choices (never prompts). */
 export const LAST_SELECTION_KEY = 'ot.newTerminal.lastSelection'
@@ -162,10 +170,12 @@ function dedupeModels(models: LaunchModel[]): LaunchModel[] {
     if (!model || typeof model.id !== 'string' || model.id === '') continue
     if (seen.has(model.id)) continue
     seen.add(model.id)
+    const chatId = typeof model.chatId === 'string' && model.chatId ? model.chatId : undefined
     out.push({
       id: model.id,
       label: model.label || model.id,
-      efforts: Array.isArray(model.efforts) ? [...model.efforts] : []
+      efforts: Array.isArray(model.efforts) ? [...model.efforts] : [],
+      ...(chatId ? { chatId } : {})
     })
   }
   return out
@@ -176,6 +186,7 @@ function configModelsKimi(raw: AgentConfigPayload | null | undefined): LaunchMod
   const out: LaunchModel[] = []
   for (const provider of raw.providers) {
     if (!provider || !Array.isArray(provider.models)) continue
+    const providerName = provider.name || provider.id
     for (const model of provider.models) {
       if (!model) continue
       const alias = typeof model.alias === 'string' && model.alias ? model.alias : model.id
@@ -184,7 +195,11 @@ function configModelsKimi(raw: AgentConfigPayload | null | undefined): LaunchMod
         (typeof model.displayName === 'string' && model.displayName) ||
         (typeof model.alias === 'string' && model.alias) ||
         model.id
-      out.push({ id: alias, label, efforts: [] })
+      const chatId = chatModelIdFor(
+        typeof providerName === 'string' ? providerName : undefined,
+        alias
+      )
+      out.push({ id: alias, label, efforts: [], ...(chatId ? { chatId } : {}) })
     }
   }
   return dedupeModels(out)
@@ -426,6 +441,10 @@ export function resolveInitialSelection(
   const ids = new Set(choices.models.map((model) => model.id))
   const pickDefault = (): string | undefined =>
     choices.defaultModel && ids.has(choices.defaultModel) ? choices.defaultModel : undefined
+  const thinkingOptions: readonly string[] =
+    choices.p5Agent === 'kimi' ? NATIVE_CHAT_AGENTS.kimi.thinkingOptions : []
+  const rememberedAllowed = (allowed: readonly string[]): string | undefined =>
+    remembered?.effort && allowed.includes(remembered.effort) ? remembered.effort : undefined
 
   let model: string | undefined
   if (remembered && Object.prototype.hasOwnProperty.call(remembered, 'model')) {
@@ -436,11 +455,17 @@ export function resolveInitialSelection(
     model = pickDefault()
   }
 
-  if (model === undefined) return {}
+  if (model === undefined) {
+    const thinking = rememberedAllowed(thinkingOptions)
+    return thinking ? { effort: thinking } : {}
+  }
 
+  if (thinkingOptions.length > 0) {
+    const thinking = rememberedAllowed(thinkingOptions)
+    return thinking ? { model, effort: thinking } : { model }
+  }
   const efforts = effortOptionsForModel(choices, model)
-  let effort: string | undefined
-  if (remembered?.effort && efforts.includes(remembered.effort)) effort = remembered.effort
+  const effort = rememberedAllowed(efforts)
   return effort ? { model, effort } : { model }
 }
 
@@ -491,11 +516,39 @@ export interface PromptCheck {
   value?: string
 }
 
+export type PromptRule = 'argv' | 'chat' | 'none'
+
+/**
+ * Which prompt editor a row gets: argv agents keep the single-line argv rule,
+ * agents that can launch a native chat take the multi-line chat rule, and
+ * everything else hides the prompt box.
+ */
+export function promptRuleFor(spec: LaunchAgentSpec, chatSupported: boolean): PromptRule {
+  if (spec.promptMode === 'argv') return 'argv'
+  return chatSupported ? 'chat' : 'none'
+}
+
 /** Validate the prompt input against the spec's prompt mode. */
-export function promptCheckForSpec(spec: LaunchAgentSpec, prompt: string): PromptCheck {
-  if (spec.promptMode !== 'argv') return { ok: true }
-  const result = validateLaunchPrompt(prompt)
-  if (!result.ok) return { ok: false, reason: result.reason }
+export function promptCheckForSpec(
+  spec: LaunchAgentSpec,
+  prompt: string,
+  chatSupported = false
+): PromptCheck {
+  const rule = promptRuleFor(spec, chatSupported)
+  if (rule === 'none') return { ok: true }
+  if (rule === 'argv') {
+    const result = validateLaunchPrompt(prompt)
+    if (!result.ok) return { ok: false, reason: result.reason }
+    return { ok: true, value: result.value }
+  }
+  if (typeof prompt !== 'string') return { ok: false, reason: 'not-string' }
+  if (prompt.trim() === '') return { ok: true }
+  const result = validateAgentChatPrompt(prompt)
+  if (!result.ok) {
+    if (result.reason === 'too-long') return { ok: false, reason: 'too-long' }
+    if (result.reason === 'control-characters') return { ok: false, reason: 'control-characters' }
+    return { ok: false, reason: 'not-string' }
+  }
   return { ok: true, value: result.value }
 }
 
@@ -508,6 +561,44 @@ export function promptErrorKey(check: PromptCheck): string | null {
   return 'workspace.launcher.promptUnsupported'
 }
 
+export type LauncherChatState = 'supported' | 'needs-update' | 'unsupported' | 'unknown' | 'hidden'
+
+/** Chat state of one agent row for the launcher's status text and buttons. */
+export function chatStateFor(
+  row: LaunchAgentRow | undefined,
+  capability?: AgentChatCapability
+): LauncherChatState {
+  if (!row || !canLaunchRow(row)) return 'hidden'
+  if (capability && capability.id === row.spec.id) return capability.state
+  return isNativeChatAgentId(row.spec.id) ? 'unknown' : 'unsupported'
+}
+
+/** True when the row can launch a native chat (probe still pending counts). */
+export function chatSupportedByState(state: LauncherChatState): boolean {
+  return state === 'supported' || state === 'unknown'
+}
+
+/** Thinking-strength options for the row in chat mode (empty = no thinking bar). */
+export function thinkingOptionsFor(spec: LaunchAgentSpec, chatSupported: boolean): string[] {
+  if (!chatSupported || !isNativeChatAgentId(spec.id)) return []
+  return [...NATIVE_CHAT_AGENTS[spec.id].thinkingOptions]
+}
+
+/**
+ * What Enter/Ctrl+Enter should do: blank terminal when no agent is selected,
+ * Ctrl+Enter always launches the terminal, plain Enter launches chat when the
+ * selected agent supports it (otherwise terminal).
+ */
+export function launcherKeyAction(
+  selected: string | null | undefined,
+  chatSupported: boolean,
+  ctrl: boolean
+): 'blank' | 'terminal' | 'chat' {
+  if (!selected || selected === 'blank') return 'blank'
+  if (ctrl) return 'terminal'
+  return chatSupported ? 'chat' : 'terminal'
+}
+
 /**
  * Build the selection passed to `addTerminal`. Returns null when the agent
  * cannot be launched (not installed, missing command path, invalid prompt).
@@ -517,11 +608,16 @@ export function buildAgentLaunchSelection(input: {
   model?: string
   effort?: string
   prompt?: string
+  chatSupported?: boolean
+  chatModelId?: string
+  thinking?: string
 }): AgentLaunchSelection | null {
   const { row } = input
   if (!canLaunchRow(row)) return null
   const commandPath = row.commandPath?.trim()
   if (!hasCommandPath(commandPath)) return null
+  const chatSupported = input.chatSupported === true
+  const rule = promptRuleFor(row.spec, chatSupported)
   const selection: AgentLaunchSelection = { agentId: row.spec.id, commandPath }
   if (
     row.spec.modelArg.kind !== 'none' &&
@@ -533,15 +629,59 @@ export function buildAgentLaunchSelection(input: {
   if (row.spec.effortArg.kind !== 'none' && typeof input.effort === 'string' && input.effort !== '') {
     selection.effort = input.effort
   }
-  if (row.spec.promptMode === 'argv') {
+  if (rule === 'argv') {
     const prompt = typeof input.prompt === 'string' ? input.prompt : ''
     if (prompt !== '') {
-      const check = promptCheckForSpec(row.spec, prompt)
+      const check = promptCheckForSpec(row.spec, prompt, chatSupported)
       if (!check.ok) return null
       if (check.value) selection.prompt = check.value
     }
+  } else if (rule === 'chat') {
+    const prompt = typeof input.prompt === 'string' ? input.prompt : ''
+    if (prompt.trim() !== '') {
+      const check = promptCheckForSpec(row.spec, prompt, true)
+      if (!check.ok) return null
+      if (check.value) selection.prompt = check.value
+    }
+    if (
+      typeof input.chatModelId === 'string' &&
+      input.chatModelId.trim() !== '' &&
+      input.chatModelId.length <= 256 &&
+      !/[\x00-\x1f\x7f]/.test(input.chatModelId)
+    ) {
+      selection.chatModelId = input.chatModelId.trim()
+    }
+    if (isNativeChatAgentId(row.spec.id)) {
+      const allowed = NATIVE_CHAT_AGENTS[row.spec.id].thinkingOptions
+      if (typeof input.thinking === 'string' && allowed.includes(input.thinking)) {
+        selection.thinking = input.thinking
+      }
+    }
   }
   return selection
+}
+
+
+const CHAT_CAPABILITY_STATES = new Set(['supported', 'needs-update', 'unsupported', 'unknown'])
+
+/** Narrow the IPC capability list to well-formed entries; malformed payloads are ignored. */
+export function normalizeChatCapabilities(raw: unknown): AgentChatCapability[] {
+  if (!Array.isArray(raw)) return []
+  const out: AgentChatCapability[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (typeof rec.id !== 'string' || !isLaunchAgentId(rec.id)) continue
+    if (typeof rec.state !== 'string' || !CHAT_CAPABILITY_STATES.has(rec.state)) continue
+    const entry: AgentChatCapability = {
+      id: rec.id,
+      state: rec.state as AgentChatCapability['state']
+    }
+    if (typeof rec.version === 'string' && rec.version) entry.version = rec.version
+    if (typeof rec.detail === 'string' && rec.detail) entry.detail = rec.detail
+    out.push(entry)
+  }
+  return out
 }
 
 export function isLaunchAgentId(value: unknown): value is LaunchAgentId {

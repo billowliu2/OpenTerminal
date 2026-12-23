@@ -18,10 +18,12 @@
  *   - mergeVisibleOrder reorders only visible slots, ignores unknown/duplicate
  *     keys and never drops hidden cards; moveKey handles every bad index;
  *   - countdown/expiry boundaries and invalid timestamps degrade to `none`
- *     without negative values or NaN.
+ *     without negative values or NaN;
+ *   - UsageWorkspace puts plans first in USAGE_TABS and defaults to plans.
  *
  * Run: node tests/usage-plans.mjs   (must exit 0)
  */
+import { readFileSync } from 'node:fs'
 import {
   applyPlanOrder,
   buildPlanCards,
@@ -301,6 +303,18 @@ eq(formatCompactNumber(1500), '2K', 'thousands are rounded (source parity)')
 eq(formatCompactNumber(1_500_000), '1.5M', 'millions keep two decimals when needed')
 eq(formatCompactNumber(2_000_000_000), '2B', 'billions keep two decimals when needed')
 eq(formatCompactNumber(Number.NaN), '', 'non-finite compact values render as an empty string')
+
+// ---- 11. workspace tab order and default -------------------------------------
+{
+  const src = readFileSync(new URL('../src/renderer/src/usage/UsageWorkspace.tsx', import.meta.url), 'utf8')
+  const tabsBlock = src.slice(src.indexOf('const USAGE_TABS'), src.indexOf('export function UsageWorkspace'))
+  eq(
+    [...tabsBlock.matchAll(/value: '([a-z]+)'/g)].map((m) => m[1]),
+    ['plans', 'accounts', 'trends', 'alerts', 'agents'],
+    'USAGE_TABS puts plans first, followed by accounts'
+  )
+  ok(src.includes("useState<UsageTab>('plans')"), 'UsageWorkspace defaults to plans tab')
+}
 
 if (failed > 0) {
   console.error(`FAILED: ${failed} assertion(s)`)

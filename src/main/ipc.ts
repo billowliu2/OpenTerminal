@@ -66,6 +66,7 @@ import { broadcast } from './broadcast'
 import { CommandsStore, defaultCommandsPath } from './commands'
 import type { CommandItem } from '../shared/commands'
 import { detectAgentLaunch } from './agentLaunchDetect'
+import { registerAgentChatIpc } from './agentChat'
 import { createPty, killPty, resizePty, writePty, openSession, configureSessionRuntime, getSessionReplay, sessionState, registerLogHooks } from './pty'
 import { respondZmodem } from './zmodem'
 import { appLog } from './appLog'
@@ -586,6 +587,8 @@ export function registerIpc(): void {
   registerLockIpc()
   // ---- rule validation (the ReDoS probe gate: main owns the Worker) ----
   registerRuleValidationIpc()
+  // ---- native agent chat (ACP subprocesses; main owns the CLI processes) ----
+  registerAgentChatIpc()
 
   // Resolve a cd-style argument against the current cwd (platform-aware; only
   // the main process has node's `path`).

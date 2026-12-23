@@ -26,6 +26,15 @@ import type {
   AgentId,
   AgentProviderInput
 } from '../shared/usage/agentConfig'
+import type {
+  AgentChatCapability,
+  AgentChatConfigKind,
+  AgentChatConfigResult,
+  AgentChatEventEnvelope,
+  AgentChatOpenOptions,
+  AgentChatOpenResult,
+  AgentChatPromptResult
+} from '../shared/agentChat'
 
 const api: AppApi = {
   appInfo: () => ipcRenderer.invoke(Ipc.APP_INFO),
@@ -218,6 +227,36 @@ const api: AppApi = {
   ) => ipcRenderer.invoke(Ipc.AGENT_CONFIG_LIST_MODELS, agent, providerId, override),
   agentConfigTestModel: (agent: AgentId, providerId: string, modelId: string) =>
     ipcRenderer.invoke(Ipc.AGENT_CONFIG_TEST_MODEL, agent, providerId, modelId),
+
+  agentChatCapabilities: (): Promise<AgentChatCapability[]> =>
+    ipcRenderer.invoke(Ipc.AGENT_CHAT_CAPABILITIES),
+  agentChatOpen: (options: AgentChatOpenOptions): Promise<AgentChatOpenResult> =>
+    ipcRenderer.invoke(Ipc.AGENT_CHAT_OPEN, options),
+  agentChatPrompt: (chatId: string, text: string): Promise<AgentChatPromptResult> =>
+    ipcRenderer.invoke(Ipc.AGENT_CHAT_PROMPT, chatId, text),
+  agentChatCancel: (chatId: string): Promise<void> =>
+    ipcRenderer.invoke(Ipc.AGENT_CHAT_CANCEL, chatId),
+  agentChatPermissionRespond: (
+    chatId: string,
+    requestId: string,
+    optionId: string | null
+  ): Promise<void> => ipcRenderer.invoke(Ipc.AGENT_CHAT_PERMISSION_RESPOND, chatId, requestId, optionId),
+  agentChatQuestionRespond: (
+    chatId: string,
+    requestId: string,
+    answers: Record<string, unknown> | null
+  ): Promise<void> => ipcRenderer.invoke(Ipc.AGENT_CHAT_QUESTION_RESPOND, chatId, requestId, answers),
+  agentChatSetConfig: (
+    chatId: string,
+    kind: AgentChatConfigKind,
+    value: string
+  ): Promise<AgentChatConfigResult> => ipcRenderer.invoke(Ipc.AGENT_CHAT_SET_CONFIG, chatId, kind, value),
+  agentChatClose: (chatId: string): Promise<void> => ipcRenderer.invoke(Ipc.AGENT_CHAT_CLOSE, chatId),
+  onAgentChatEvent: (cb: (envelope: AgentChatEventEnvelope) => void) => {
+    const listener = (_: unknown, envelope: AgentChatEventEnvelope): void => cb(envelope)
+    ipcRenderer.on(Ipc.AGENT_CHAT_EVENT, listener)
+    return () => ipcRenderer.removeListener(Ipc.AGENT_CHAT_EVENT, listener)
+  },
 
   validateRules: (request: RuleValidationRequest) => ipcRenderer.invoke(Ipc.RULE_VALIDATE, request),
   getRuleValidationState: () => ipcRenderer.invoke(Ipc.RULE_VALIDATION_STATE_GET),

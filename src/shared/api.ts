@@ -11,6 +11,15 @@ import type {
   SessionStateResult
 } from './ipc'
 import type { AppSettings } from './settings'
+import type {
+  AgentChatCapability,
+  AgentChatConfigKind,
+  AgentChatConfigResult,
+  AgentChatEventEnvelope,
+  AgentChatOpenOptions,
+  AgentChatOpenResult,
+  AgentChatPromptResult
+} from './agentChat'
 import type { ReleaseNote, UpdateInstallResult, UpdateState } from './ipc'
 import type { LockOperationResult, LockPasswordInput, LockSettingsState } from './ipc'
 import type { RuleValidationReport, RuleValidationRequest, RuleValidationState } from './ipc'
@@ -307,6 +316,29 @@ export interface AppApi {
     providerId: string,
     modelId: string
   ): Promise<AgentModelTestResult>
+
+  // ---- native agent chat (ACP; the main process owns the CLI subprocess) ----
+  /** chat capability of every registered agent (cached in main) */
+  agentChatCapabilities(): Promise<AgentChatCapability[]>
+  /** open a chat, or re-attach to a live one by `chatId`; resolves with the event replay */
+  agentChatOpen(options: AgentChatOpenOptions): Promise<AgentChatOpenResult>
+  /** start a turn; the reply streams through `onAgentChatEvent` */
+  agentChatPrompt(chatId: string, text: string): Promise<AgentChatPromptResult>
+  /** cancel the running turn */
+  agentChatCancel(chatId: string): Promise<void>
+  /** answer a permission card; `null` cancels */
+  agentChatPermissionRespond(chatId: string, requestId: string, optionId: string | null): Promise<void>
+  /** answer an elicitation question; `null` cancels */
+  agentChatQuestionRespond(
+    chatId: string,
+    requestId: string,
+    answers: Record<string, unknown> | null
+  ): Promise<void>
+  /** switch model / thinking / permission mode for the live session */
+  agentChatSetConfig(chatId: string, kind: AgentChatConfigKind, value: string): Promise<AgentChatConfigResult>
+  /** close the chat and terminate its subprocess */
+  agentChatClose(chatId: string): Promise<void>
+  onAgentChatEvent(cb: (envelope: AgentChatEventEnvelope) => void): () => void
 
   // ---- layout templates ----
   listLayouts(): Promise<LayoutMeta[]>

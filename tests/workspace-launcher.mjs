@@ -181,8 +181,8 @@ console.log('structural: Workspace wiring')
 const count = (re) => (workspaceSrc.match(re) || []).length
 
 ok(
-  count(/<NewTerminalLauncher\b[^>]*onLaunch=\{addTerminal\}/g) === 1,
-  'exactly one <NewTerminalLauncher onLaunch={addTerminal} />'
+  count(/<NewTerminalLauncher\b[^>]*onLaunch=\{handleLauncherLaunch\}/g) === 1,
+  'exactly one <NewTerminalLauncher onLaunch={handleLauncherLaunch} />'
 )
 ok(
   count(/request\(\{ kind: 'default' \}, anchorRectFromEvent\(e\)\)/g) >= 2,
@@ -241,10 +241,10 @@ const bootBlock = workspaceSrc.slice(Math.max(0, bootIdx - 200), bootIdx + 120)
 ok(!/NewTerminalLauncherStore|request\(|requestBlank\(/.test(bootBlock), 'boot fallback does not touch launcher store')
 
 ok(
-  /params: \{ sessionId, sessionKind: 'local' \}/.test(workspaceSrc) &&
+  /params: \{ sessionId, sessionKind: 'local', \.\.\.\(launch \? \{ agentId: launch\.agentId \} : \{\}\) \}/.test(workspaceSrc) &&
     !/params: \{[^}]*startup/.test(workspaceSrc) &&
     !/params: \{[^}]*prompt/.test(workspaceSrc),
-  'addTerminal params stay { sessionId, sessionKind } with no startup/prompt'
+  'addTerminal params stay { sessionId, sessionKind } (+ optional agentId) with no startup/prompt'
 )
 ok(
   /updateParameters\(\{ sessionId: nextSessionId, sessionKind: 'local' \}\)/.test(workspaceSrc),
@@ -282,6 +282,23 @@ ok(
     /buildLaunchArgs\(spec,/.test(workspaceSrc) &&
     /title = spec\.label/.test(workspaceSrc),
   'agent launch resolves spec, builds args, titles with spec.label'
+)
+ok(
+  /async \(cwd\?: string, startup\?: PtyStartup, shell\?: string\)/.test(workspaceSrc) &&
+    /\.\.\.\(shell \? \{ shell \} : \{\}\)/.test(workspaceSrc) &&
+    /window\.api\.createPty\(opts\)/.test(workspaceSrc),
+  'createSession takes an optional shell and passes it to createPty'
+)
+ok(
+  /const selectedShell = shell \?\? launch\?\.shell/.test(workspaceSrc) &&
+    /await createSession\(cwd \?\? inherit, startup, selectedShell\)/.test(workspaceSrc),
+  'addTerminal forwards explicit cwd (else inherited cwd) and launch.shell / quick-shell into createSession'
+)
+ok(
+  /const handleLauncherQuickShell = useCallback\(/.test(workspaceSrc) &&
+    /addTerminal\(placement, undefined, shell\)/.test(workspaceSrc) &&
+    /<NewTerminalLauncher\s+onLaunch=\{handleLauncherLaunch\}\s+onQuickShell=\{handleLauncherQuickShell\}/.test(workspaceSrc),
+  'quick shell launches route through addTerminal without touching handleLauncherLaunch'
 )
 
 console.log('structural: launcher re-entry guard')

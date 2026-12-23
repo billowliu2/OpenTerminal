@@ -39,15 +39,15 @@ interface UsageTabDef {
 }
 
 const USAGE_TABS: UsageTabDef[] = [
-  { value: 'accounts', labelKey: 'usage.nav.accounts' },
   { value: 'plans', labelKey: 'usage.nav.plans' },
+  { value: 'accounts', labelKey: 'usage.nav.accounts' },
   { value: 'trends', labelKey: 'usage.nav.trends' },
   { value: 'alerts', labelKey: 'usage.nav.alerts' },
   { value: 'agents', labelKey: 'usage.nav.agents' }
 ]
 
 export function UsageWorkspace(): React.JSX.Element {
-  const [tab, setTab] = useState<UsageTab>('accounts')
+  const [tab, setTab] = useState<UsageTab>('plans')
   const hydrate = useUsageStore((s) => s.hydrate)
   const unread = useUsageStore((s) => s.unread)
   const alertSettings = useUsageStore((s) => s.settings.alerts)

@@ -198,6 +198,19 @@ export type OtVarName =
   | '--ot-stack-cache'
   | '--ot-stack-input'
   | '--ot-stack-output'
+  | '--ot-chat-canvas'
+  | '--ot-chat-faint'
+  | '--ot-chat-hint'
+  | '--ot-chat-user-surface'
+  | '--ot-chat-user-border'
+  | '--ot-chat-code-surface'
+  | '--ot-chat-code-border'
+  | '--ot-chat-inline-code-surface'
+  | '--ot-chat-inline-code-border'
+  | '--ot-chat-composer-surface'
+  | '--ot-chat-composer-border'
+  | '--ot-chat-approval-surface'
+  | '--ot-chat-link'
 
 /** semanticVars() result. `color-scheme` is not an --ot-* variable but rides
  *  along so native scrollbars and form controls follow the same switch. */
@@ -241,6 +254,19 @@ export function semanticVars(colors: ThemeLike, light: boolean): SemanticVars {
       '--ot-stack-cache': SEMANTIC.stackCache,
       '--ot-stack-input': SEMANTIC.stackInput,
       '--ot-stack-output': SEMANTIC.stackOutput,
+      '--ot-chat-canvas': bg,
+      '--ot-chat-faint': SEMANTIC.muted,
+      '--ot-chat-hint': mix(SEMANTIC.muted, bg, 0.25) ?? SEMANTIC.muted,
+      '--ot-chat-user-surface': mix(bg, fg, 0.07) ?? bg,
+      '--ot-chat-user-border': mix(bg, fg, 0.06) ?? bg,
+      '--ot-chat-code-surface': mix(bg, fg, 0.035) ?? bg,
+      '--ot-chat-code-border': mix(bg, fg, 0.07) ?? bg,
+      '--ot-chat-inline-code-surface': mix(bg, fg, 0.06) ?? bg,
+      '--ot-chat-inline-code-border': mix(bg, fg, 0.08) ?? bg,
+      '--ot-chat-composer-surface': mix(bg, fg, 0.04) ?? bg,
+      '--ot-chat-composer-border': mix(bg, fg, 0.09) ?? bg,
+      '--ot-chat-approval-surface': mix(bg, fg, 0.045) ?? bg,
+      '--ot-chat-link': SEMANTIC.info,
       'color-scheme': 'dark'
     }
   }
@@ -279,6 +305,19 @@ export function semanticVars(colors: ThemeLike, light: boolean): SemanticVars {
     '--ot-stack-cache': ensureContrast(SEMANTIC.stackCache, bg, 3),
     '--ot-stack-input': ensureContrast(SEMANTIC.stackInput, bg, 3),
     '--ot-stack-output': ensureContrast(SEMANTIC.stackOutput, bg, 3),
+    '--ot-chat-canvas': bg,
+    '--ot-chat-faint': darkenToRatio(SEMANTIC.muted, bg, 4.5),
+    '--ot-chat-hint': mix(darkenToRatio(SEMANTIC.muted, bg, 4.5), bg, 0.3) ?? bg,
+    '--ot-chat-user-surface': mix(bg, fg, 0.04) ?? bg,
+    '--ot-chat-user-border': mix(bg, fg, 0.07) ?? bg,
+    '--ot-chat-code-surface': mix(bg, fg, 0.02) ?? bg,
+    '--ot-chat-code-border': mix(bg, fg, 0.07) ?? bg,
+    '--ot-chat-inline-code-surface': mix(bg, fg, 0.04) ?? bg,
+    '--ot-chat-inline-code-border': mix(bg, fg, 0.09) ?? bg,
+    '--ot-chat-composer-surface': bg,
+    '--ot-chat-composer-border': mix(bg, fg, 0.11) ?? bg,
+    '--ot-chat-approval-surface': mix(bg, fg, 0.04) ?? bg,
+    '--ot-chat-link': darkenToRatio(SEMANTIC.info, bg, 4.5),
     'color-scheme': 'light'
   }
 }

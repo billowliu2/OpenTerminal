@@ -5,7 +5,13 @@ import {
   CheckOutlined,
   CloseOutlined,
   CodeOutlined,
+  ConsoleSqlOutlined,
+  CloudServerOutlined,
+  FolderOpenOutlined,
+  MessageOutlined,
+  PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
   SearchOutlined,
   SettingOutlined
 } from '@ant-design/icons'
@@ -18,40 +24,60 @@ import {
   type AgentLaunchSelection,
   type LaunchAgentId
 } from '@shared/agentLaunch'
+import type { AgentChatCapability } from '@shared/agentChat'
 import { parseAgentConfigPayload, type AgentConfigPayload } from '@shared/usage/agentConfig'
 import { LaunchAgentMark } from '../usage/logos'
 import { useWorkspaceModeStore } from './workspaceModeStore'
 import { useNewTerminalLauncherStore, type NewTerminalPlacement } from './newTerminalLauncherStore'
 import { placeLauncherPanel, type LauncherViewport } from './newTerminalLauncherAnchor'
 import {
+  moveQuickActionIndex,
+  quickActionsForPlatform,
+  type LauncherQuickAction
+} from './launcherQuickActions'
+import {
   USAGE_OPEN_AGENTS_EVENT,
   buildAgentLaunchSelection,
   buildModelChoices,
   canLaunchRow,
+  chatStateFor,
+  chatSupportedByState,
   effortOptionsForModel,
   filterLaunchAgentRows,
   loadRememberedSelections,
   moveModelSelection,
+  normalizeChatCapabilities,
   p5AgentForLaunchAgent,
-  promptCheckForSpec,
-  promptErrorKey,
+  launcherKeyAction,
   resolveInitialSelection,
   rowsFromDetections,
   saveRememberedSelections,
   sortLaunchAgentRows,
+  thinkingOptionsFor,
   updateRememberedSelection,
   type LaunchAgentRow,
   type LaunchDetectionLike,
   type LaunchModelChoices,
+  type LauncherChatState,
   type P5LaunchAgentId,
   type RememberedSelections
 } from './newTerminalLauncherView'
 import './newTerminalLauncher.css'
 
 export interface NewTerminalLauncherProps {
-  onLaunch: (placement: NewTerminalPlacement, launch?: AgentLaunchSelection) => Promise<void>
+  onLaunch: (
+    placement: NewTerminalPlacement,
+    launch?: AgentLaunchSelection,
+    mode?: 'terminal' | 'chat',
+    cwd?: string
+  ) => Promise<void>
+  /** Open a shell terminal directly (quick row); `undefined` = platform default. */
+  onQuickShell?: (shell: string | undefined) => Promise<void>
+  /** Inherited working directory used when no explicit `cwd` was chosen. */
+  defaultCwd?: string
 }
 
+type LaunchMode = 'terminal' | 'chat'
 type SelectedTarget = 'blank' | LaunchAgentId
 type ConfigResults = Partial<Record<P5LaunchAgentId, AgentConfigPayload | null>>
 
@@ -61,7 +87,26 @@ function errorText(error: unknown): string {
   return ''
 }
 
-export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): React.JSX.Element | null {
+function chatStateText(state: LauncherChatState): string {
+  if (state === 'supported') return t('workspace.launcher.chatSupported')
+  if (state === 'needs-update') return t('workspace.launcher.chatNeedsUpdate')
+  if (state === 'unsupported') return t('workspace.launcher.chatUnsupported')
+  return t('workspace.launcher.chatDetecting')
+}
+
+function rendererPlatformName(): string {
+  return (typeof navigator !== 'undefined' ? navigator.platform : '').toLowerCase()
+}
+
+function quickActionIcon(action: LauncherQuickAction): React.JSX.Element {
+  if (action.id === 'shell-default') return <ConsoleSqlOutlined />
+  if (action.id === 'shell-cmd') return <CodeOutlined />
+  if (action.id === 'blank') return <PlusOutlined />
+  if (action.id === 'ssh') return <CloudServerOutlined />
+  return <SettingOutlined />
+}
+
+export function NewTerminalLauncher({ onLaunch, onQuickShell, defaultCwd }: NewTerminalLauncherProps): React.JSX.Element | null {
   const { message } = App.useApp()
   const open = useNewTerminalLauncherStore((s) => s.open)
   const placement = useNewTerminalLauncherStore((s) => s.placement)
@@ -84,14 +129,18 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
   const [configLoading, setConfigLoading] = useState(false)
   const [modelId, setModelId] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
-  const [prompt, setPrompt] = useState('')
+  const [cwd, setCwd] = useState('')
   const [launching, setLaunching] = useState(false)
+  const [launchingMode, setLaunchingMode] = useState<LaunchMode | null>(null)
   const [remembered, setRemembered] = useState<RememberedSelections>(() =>
     loadRememberedSelections()
   )
+  const [chatCaps, setChatCaps] = useState<Partial<Record<string, AgentChatCapability>>>({})
+  const [activeQuick, setActiveQuick] = useState(0)
 
   const detectGenRef = useRef(0)
   const configGenRef = useRef(0)
+  const chatCapGenRef = useRef(0)
   const requestedConfigsRef = useRef<Set<string>>(new Set())
   const touchedSelectionRef = useRef(false)
   const launchingRef = useRef(false)
@@ -99,6 +148,32 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
   const triggerRef = useRef<HTMLElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<InputRef>(null)
+  const quickButtonRefs = useRef<Array<HTMLButtonElement | null>>([])
+
+  const quickActions = useMemo(() => quickActionsForPlatform(rendererPlatformName()), [])
+  const quickCount = quickActions.length
+  const activeQuickIndex = quickCount > 0 ? Math.min(activeQuick, quickCount - 1) : 0
+
+  const probeChatCapabilities = useCallback(async (): Promise<void> => {
+    const gen = ++chatCapGenRef.current
+    try {
+      const run = window.api?.agentChatCapabilities
+      if (typeof run !== 'function') {
+        if (gen === chatCapGenRef.current) setChatCaps({})
+        return
+      }
+      const list = await run()
+      if (gen !== chatCapGenRef.current) return
+      const map: Partial<Record<string, AgentChatCapability>> = {}
+      for (const cap of normalizeChatCapabilities(list)) map[cap.id] = cap
+      setChatCaps(map)
+    } catch {
+      if (gen !== chatCapGenRef.current) return
+      // A failed probe leaves every registered chat agent in the "detecting"
+      // state; it never claims the host is unsupported.
+      setChatCaps({})
+    }
+  }, [])
 
   const detect = useCallback(async (force: boolean): Promise<void> => {
     const gen = ++detectGenRef.current
@@ -110,21 +185,24 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
           setRows(rowsFromDetections([]))
           setDetectFailed(false)
         }
+        void probeChatCapabilities()
         return
       }
       const list: readonly LaunchDetectionLike[] = await run(force)
       if (gen !== detectGenRef.current) return
       setRows(rowsFromDetections(list))
       setDetectFailed(false)
+      void probeChatCapabilities()
     } catch {
       if (gen !== detectGenRef.current) return
       // A failed probe is `unknown` with a retry — never "not installed".
       setRows(rowsFromDetections([]))
       setDetectFailed(true)
+      void probeChatCapabilities()
     } finally {
       if (gen === detectGenRef.current) setDetecting(false)
     }
-  }, [])
+  }, [probeChatCapabilities])
 
   // Every open starts on the blank terminal, with fresh state and a background
   // detection refresh. `rows` deliberately survives across opens: the panel
@@ -148,10 +226,12 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     setSelected('blank')
     setAgentQuery('')
     setModelQuery('')
-    setPrompt('')
+    setCwd('')
     setModelId(undefined)
     setEffort(undefined)
+    setActiveQuick(0)
     setLaunching(false)
+    setLaunchingMode(null)
     launchingRef.current = false
     setDetectFailed(false)
     setConfigs({})
@@ -161,6 +241,7 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     return () => {
       detectGenRef.current += 1
       configGenRef.current += 1
+      chatCapGenRef.current += 1
     }
   }, [open, requestId, detect])
 
@@ -217,6 +298,13 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
 
   const selectedSpec = selected === 'blank' ? undefined : getLaunchAgent(selected)
   const selectedP5 = selected === 'blank' ? null : p5AgentForLaunchAgent(selected)
+  const selectedChatState = chatStateFor(selectedRow, selectedRow ? chatCaps[selectedRow.spec.id] : undefined)
+  const chatSupported = chatSupportedByState(selectedChatState)
+  const thinkingOptions = useMemo(
+    () => (selectedSpec ? thinkingOptionsFor(selectedSpec, chatSupported) : []),
+    [selectedSpec, chatSupported]
+  )
+  const showThinking = selectedSpec !== undefined && chatSupported && thinkingOptions.length > 0
 
   const choices: LaunchModelChoices | null = useMemo(() => {
     if (!selectedSpec) return null
@@ -279,49 +367,65 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     [choices, modelId]
   )
 
-  const promptCheck = useMemo(() => {
-    if (!selectedSpec) return { ok: true } as const
-    return promptCheckForSpec(selectedSpec, prompt)
-  }, [selectedSpec, prompt])
-  const promptError = promptErrorKey(promptCheck)
+  const selectedModel = useMemo(
+    () => (choices && modelId ? choices.models.find((model) => model.id === modelId) : undefined),
+    [choices, modelId]
+  )
+
+  const pickCwd = useCallback(async (): Promise<void> => {
+    if (launchingRef.current) return
+    try {
+      const pick = window.api?.pickDirectory
+      if (typeof pick !== 'function') return
+      const dir = await pick()
+      if (typeof dir === 'string' && dir.trim()) setCwd(dir)
+    } catch {
+      // Cancelled or failed native dialog keeps the previous directory.
+    }
+  }, [])
 
   const launchBlank = useCallback(async (): Promise<void> => {
     if (launchingRef.current) return
     launchingRef.current = true
     setLaunching(true)
+    setLaunchingMode('terminal')
     try {
-      await onLaunch(placement, undefined)
+      await onLaunch(placement, undefined, 'terminal', cwd || undefined)
       closeLauncher()
     } catch (error) {
       message.error(errorText(error) || t('workspace.launcher.launchFailed'))
     } finally {
       launchingRef.current = false
       setLaunching(false)
+      setLaunchingMode(null)
     }
-  }, [onLaunch, placement, closeLauncher, message])
+  }, [onLaunch, placement, cwd, closeLauncher, message])
 
-  const canLaunchAgent =
+  const canLaunchBase =
     selected !== 'blank' &&
     canLaunchRow(selectedRow) &&
     selectedSpec !== undefined &&
     choices !== null &&
-    !launching &&
-    promptCheck.ok
+    !launching
+  const canLaunchAgent = canLaunchBase
+  const canLaunchChat = canLaunchBase && chatSupported
 
-  const launchAgent = useCallback(async (): Promise<void> => {
+  const launchAgent = useCallback(async (mode: LaunchMode): Promise<void> => {
     if (launchingRef.current || selected === 'blank') return
     const row = selectedRow
     if (!row || !canLaunchRow(row)) return
-    const check = promptCheckForSpec(row.spec, prompt)
-    if (!check.ok) {
-      message.error(t(promptErrorKey(check) ?? 'workspace.launcher.promptUnsupported'))
-      return
-    }
+    const isChat = mode === 'chat'
+    if (isChat && !chatSupported) return
+    const chatMode = isChat && chatSupported
+    const thinking =
+      chatMode && typeof effort === 'string' && thinkingOptions.includes(effort) ? effort : undefined
     const selection = buildAgentLaunchSelection({
       row,
       model: modelId,
       effort: row.spec.effortArg.kind === 'none' ? undefined : effort,
-      prompt
+      chatSupported: chatMode,
+      chatModelId: chatMode ? selectedModel?.chatId : undefined,
+      thinking
     })
     if (!selection) {
       message.error(t('workspace.launcher.notInstalled'))
@@ -329,12 +433,14 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     }
     launchingRef.current = true
     setLaunching(true)
+    setLaunchingMode(mode)
     try {
-      await onLaunch(placement, selection)
+      await onLaunch(placement, selection, isChat ? 'chat' : 'terminal', cwd || undefined)
       if (p5AgentForLaunchAgent(row.spec.id) !== 'mcode') {
+        const rememberEffort = row.spec.effortArg.kind !== 'none' || thinkingOptions.length > 0
         const next = updateRememberedSelection(remembered, row.spec.id, {
           model: modelId ?? '',
-          effort: row.spec.effortArg.kind === 'none' ? undefined : effort
+          effort: rememberEffort ? effort : undefined
         })
         setRemembered(next)
         saveRememberedSelections(next)
@@ -345,8 +451,9 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     } finally {
       launchingRef.current = false
       setLaunching(false)
+      setLaunchingMode(null)
     }
-  }, [selected, selectedRow, prompt, modelId, effort, remembered, onLaunch, placement, closeLauncher, message])
+  }, [selected, selectedRow, chatSupported, cwd, modelId, effort, thinkingOptions, selectedModel, remembered, onLaunch, placement, closeLauncher, message])
 
   const openAgentSettings = useCallback((): void => {
     closeLauncher()
@@ -354,12 +461,83 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     window.dispatchEvent(new CustomEvent(USAGE_OPEN_AGENTS_EVENT))
   }, [closeLauncher])
 
+  const launchQuickShell = useCallback(
+    async (shell: string | undefined): Promise<void> => {
+      if (launchingRef.current) return
+      launchingRef.current = true
+      setLaunching(true)
+      setLaunchingMode('terminal')
+      try {
+        if (typeof onQuickShell === 'function') await onQuickShell(shell)
+        else await onLaunch(placement, undefined, 'terminal')
+        closeLauncher()
+      } catch (error) {
+        message.error(errorText(error) || t('workspace.launcher.launchFailed'))
+      } finally {
+        launchingRef.current = false
+        setLaunching(false)
+        setLaunchingMode(null)
+      }
+    },
+    [onQuickShell, onLaunch, placement, closeLauncher, message]
+  )
+
+  const openSshWorkspace = useCallback((): void => {
+    if (launchingRef.current) return
+    closeLauncher()
+    useWorkspaceModeStore.getState().setMode('ssh')
+    void (async () => {
+      try {
+        const list = await window.api.listConnections()
+        if (!Array.isArray(list) || list.length === 0) {
+          message.info(t('workspace.hint.sshFromList'))
+        }
+      } catch {
+        message.info(t('workspace.hint.sshFromList'))
+      }
+    })()
+  }, [closeLauncher, message])
+
+  const runQuickAction = useCallback(
+    (action: LauncherQuickAction): void => {
+      if (launchingRef.current) return
+      if (action.id === 'ssh') {
+        openSshWorkspace()
+        return
+      }
+      if (action.id === 'agent-settings') {
+        openAgentSettings()
+        return
+      }
+      void launchQuickShell(action.shell)
+    },
+    [openSshWorkspace, openAgentSettings, launchQuickShell]
+  )
+
+  const handleQuickRowKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (event.nativeEvent.isComposing || quickCount === 0) return
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault()
+        const delta = event.key === 'ArrowLeft' ? -1 : 1
+        const next = moveQuickActionIndex(quickCount, activeQuickIndex, delta)
+        setActiveQuick(next)
+        quickButtonRefs.current[next]?.focus()
+      } else if (event.key === 'Home' || event.key === 'End') {
+        event.preventDefault()
+        const next = event.key === 'Home' ? 0 : quickCount - 1
+        setActiveQuick(next)
+        quickButtonRefs.current[next]?.focus()
+      }
+    },
+    [quickCount, activeQuickIndex]
+  )
+
   const selectAgent = useCallback((row: LaunchAgentRow): void => {
     if (!canLaunchRow(row)) return
     touchedSelectionRef.current = false
     setSelected(row.spec.id)
     setModelQuery('')
-    setPrompt('')
     setModelId(undefined)
     setEffort(undefined)
     setConfigLoading(false)
@@ -369,7 +547,6 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     touchedSelectionRef.current = false
     setSelected('blank')
     setModelQuery('')
-    setPrompt('')
     setModelId(undefined)
     setEffort(undefined)
     setConfigLoading(false)
@@ -379,10 +556,10 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
     touchedSelectionRef.current = true
     setModelId(id)
     if (choices) {
-      const nextEfforts = effortOptionsForModel(choices, id)
+      const nextEfforts = showThinking ? thinkingOptions : effortOptionsForModel(choices, id)
       setEffort((current) => (current && nextEfforts.includes(current) ? current : undefined))
     }
-  }, [choices])
+  }, [choices, showThinking, thinkingOptions])
 
   const chooseEffort = useCallback((value: string | undefined): void => {
     touchedSelectionRef.current = true
@@ -411,21 +588,19 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
       const tag = target?.tagName ?? ''
       const onButton =
         typeof target?.closest === 'function' && target.closest('button') !== null
-      if (event.key === 'Enter' && event.ctrlKey) {
-        event.preventDefault()
-        void launchBlank()
-        return
-      }
       if (event.key === 'Escape') {
         event.preventDefault()
         handleClose()
         return
       }
       if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.metaKey) {
-        if (onButton) return
+        if (onButton && !event.ctrlKey) return
+        const action = launcherKeyAction(selected, chatSupported, event.ctrlKey)
         event.preventDefault()
-        if (selected === 'blank') void launchBlank()
-        else if (canLaunchAgent) void launchAgent()
+        if (action === 'blank') void launchBlank()
+        else if (action === 'chat') {
+          if (canLaunchChat) void launchAgent('chat')
+        } else if (canLaunchAgent) void launchAgent('terminal')
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -440,7 +615,7 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
         }
       }
     },
-    [launchBlank, handleClose, selected, canLaunchAgent, launchAgent, choices, filteredModels, modelId, chooseModel]
+    [launchBlank, handleClose, selected, chatSupported, canLaunchAgent, canLaunchChat, launchAgent, choices, filteredModels, modelId, chooseModel]
   )
 
   const statusText = (row: LaunchAgentRow): string => {
@@ -570,8 +745,8 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
                   </span>
                   <span className="nt-launcher-model-text">
                     <span className="nt-launcher-model-label">{model.label}</span>
-                    {model.label !== model.id ? (
-                      <span className="nt-launcher-model-id">{model.id}</span>
+                    {model.label !== (model.chatId ?? model.id) ? (
+                      <span className="nt-launcher-model-id">{model.chatId ?? model.id}</span>
                     ) : null}
                   </span>
                 </button>
@@ -590,6 +765,37 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
             <Button size="small" icon={<SettingOutlined />} onClick={openAgentSettings}>
               {t('workspace.launcher.settings')}
             </Button>
+          </div>
+        )}
+
+        {showThinking && (
+          <div className="nt-launcher-effort">
+            <div className="nt-launcher-section-label">{t('workspace.launcher.thinking')}</div>
+            <div className="nt-launcher-effort-row" role="radiogroup" aria-label={t('workspace.launcher.thinking')}>
+              <button
+                type="button"
+                className={`nt-launcher-chip${effort === undefined ? ' is-active' : ''}`}
+                role="radio"
+                aria-checked={effort === undefined}
+                onClick={() => chooseEffort(undefined)}
+              >
+                {t('workspace.launcher.effortDefault')}
+              </button>
+              {thinkingOptions.map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  className={`nt-launcher-chip${effort === level ? ' is-active' : ''}`}
+                  role="radio"
+                  aria-checked={effort === level}
+                  onClick={() => chooseEffort(level)}
+                >
+                  {level === 'off'
+                    ? t('workspace.launcher.effortOff')
+                    : level.charAt(0).toUpperCase() + level.slice(1)}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -622,27 +828,6 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
           </div>
         )}
 
-        {selectedSpec.promptMode === 'argv' && (
-          <div className="nt-launcher-prompt">
-            <div className="nt-launcher-section-label">{t('workspace.launcher.prompt')}</div>
-            <Input.TextArea
-              className="nt-launcher-prompt-input"
-              placeholder={t('workspace.launcher.promptPlaceholder')}
-              value={prompt}
-              autoSize={{ minRows: 1, maxRows: 3 }}
-              disabled={!installed}
-              status={promptError ? 'error' : undefined}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-            {promptError ? (
-              <div className="nt-launcher-prompt-error" role="alert">
-                {t(promptError)}
-              </div>
-            ) : (
-              <div className="nt-launcher-prompt-hint">{t('workspace.launcher.promptHint')}</div>
-            )}
-          </div>
-        )}
       </div>
     )
   }
@@ -679,6 +864,48 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
           </button>
         </div>
         <div
+          className="nt-launcher-quick-row"
+          role="toolbar"
+          aria-label={t('workspace.launcher.quickRowLabel')}
+          onKeyDown={handleQuickRowKeyDown}
+        >
+          {quickActions.map((action, index) => {
+            const label = t(action.labelKey)
+            const isActive = index === activeQuickIndex
+            const isTrailing = action.id === 'agent-settings'
+            return (
+              <Tooltip
+                key={action.id}
+                title={
+                  <span className="nt-launcher-quick-tip">
+                    <span>{label}</span>
+                    <kbd>←/→</kbd>
+                  </span>
+                }
+                placement="bottom"
+              >
+                <button
+                  ref={(node) => {
+                    quickButtonRefs.current[index] = node
+                  }}
+                  type="button"
+                  className={`nt-launcher-quick-btn${isActive ? ' is-active' : ''}${
+                    isTrailing ? ' is-trailing' : ''
+                  }`}
+                  aria-label={label}
+                  data-quick-action={action.id}
+                  tabIndex={isActive ? 0 : -1}
+                  disabled={launching}
+                  onFocus={() => setActiveQuick(index)}
+                  onClick={() => runQuickAction(action)}
+                >
+                  {quickActionIcon(action)}
+                </button>
+              </Tooltip>
+            )
+          })}
+        </div>
+        <div
           className={`nt-launcher${selected === 'blank' ? ' is-blank' : ''}`}
           onKeyDown={handleContainerKeyDown}
         >
@@ -704,10 +931,12 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
                 <span className="nt-launcher-agent-text">
                   <span className="nt-launcher-agent-label">{t('workspace.launcher.blank')}</span>
                 </span>
+                <RightOutlined className="nt-launcher-agent-chevron" />
               </button>
               {visibleRows.map((row) => {
                 const enabled = canLaunchRow(row)
                 const isActive = selected === row.spec.id
+                const rowChatState = chatStateFor(row, chatCaps[row.spec.id])
                 return (
                   <div
                     key={row.spec.id}
@@ -727,10 +956,17 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
                       </span>
                       <span className="nt-launcher-agent-text">
                         <span className="nt-launcher-agent-label">{row.spec.label}</span>
-                        <span className={`nt-launcher-agent-state is-${row.state}`}>
-                          {statusText(row)}
-                        </span>
+                        {row.state === 'installed' && rowChatState !== 'hidden' ? (
+                          <span className={`nt-launcher-agent-state nt-launcher-chat-state is-${rowChatState}`}>
+                            {chatStateText(rowChatState)}
+                          </span>
+                        ) : (
+                          <span className={`nt-launcher-agent-state is-${row.state}`}>
+                            {statusText(row)}
+                          </span>
+                        )}
                       </span>
+                      <RightOutlined className="nt-launcher-agent-chevron" />
                     </button>
                     {row.state === 'unknown' ? (
                       <Tooltip title={t('workspace.launcher.retry')}>
@@ -775,16 +1011,64 @@ export function NewTerminalLauncher({ onLaunch }: NewTerminalLauncherProps): Rea
 
           <section className="nt-launcher-main">
             {renderRightPane()}
+            <div className="nt-launcher-cwd">
+              <div className="nt-launcher-section-label">{t('workspace.launcher.cwdLabel')}</div>
+              <div className="nt-launcher-cwd-row">
+                <Input
+                  className="nt-launcher-cwd-input"
+                  readOnly
+                  value={cwd}
+                  placeholder={defaultCwd || t('workspace.launcher.cwdHomeDefault')}
+                  title={cwd || defaultCwd || t('workspace.launcher.cwdHomeDefault')}
+                  aria-label={t('workspace.launcher.cwdLabel')}
+                />
+                <Button
+                  icon={<FolderOpenOutlined />}
+                  onClick={() => void pickCwd()}
+                  disabled={launching}
+                >
+                  {t('workspace.launcher.cwdBrowse')}
+                </Button>
+                {cwd !== '' && (
+                  <Button type="text" onClick={() => setCwd('')} disabled={launching}>
+                    {t('workspace.launcher.cwdReset')}
+                  </Button>
+                )}
+              </div>
+            </div>
             <footer className="nt-launcher-footer">
-              <span className="nt-launcher-footer-hint">{t('workspace.launcher.blankShortcut')}</span>
-              <Button
-                type="primary"
-                loading={launching}
-                disabled={selected !== 'blank' && !canLaunchAgent}
-                onClick={() => void (selected === 'blank' ? launchBlank() : launchAgent())}
-              >
-                {t('workspace.launcher.launch')}
-              </Button>
+              {selected === 'blank' ? (
+                <span className="nt-launcher-footer-hint">{t('workspace.launcher.blankShortcut')}</span>
+              ) : (
+                <span className="nt-launcher-footer-hint" />
+              )}
+              <div className="nt-launcher-footer-actions">
+                <Button
+                  className="nt-launcher-btn-terminal"
+                  icon={<CodeOutlined />}
+                  loading={launching && launchingMode === 'terminal'}
+                  disabled={selected !== 'blank' && !canLaunchAgent}
+                  onClick={() =>
+                    void (selected === 'blank' ? launchBlank() : launchAgent('terminal'))
+                  }
+                >
+                  <span>{t('workspace.launcher.launchTerminal')}</span>
+                  <kbd>Ctrl ↵</kbd>
+                </Button>
+                {selected !== 'blank' && chatSupported && (
+                  <Button
+                    type="primary"
+                    className="nt-launcher-btn-chat"
+                    icon={<MessageOutlined />}
+                    loading={launching && launchingMode === 'chat'}
+                    disabled={!canLaunchChat}
+                    onClick={() => void launchAgent('chat')}
+                  >
+                    <span>{t('workspace.launcher.launchChat')}</span>
+                    <kbd>↵</kbd>
+                  </Button>
+                )}
+              </div>
             </footer>
           </section>
         </div>

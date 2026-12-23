@@ -24,7 +24,7 @@ function isPanel(value: unknown): value is SessionPanelState {
   return (
     typeof value.panelId === 'string' &&
     typeof value.title === 'string' &&
-    (value.kind === 'local' || value.kind === 'ssh') &&
+    (value.kind === 'local' || value.kind === 'ssh' || value.kind === 'chat') &&
     (value.cwd === undefined || typeof value.cwd === 'string') &&
     (value.connectionId === undefined || typeof value.connectionId === 'string') &&
     (value.hostLabel === undefined || typeof value.hostLabel === 'string')

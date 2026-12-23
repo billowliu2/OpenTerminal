@@ -54,6 +54,8 @@ tests/.usage-refresh.cjs
 tests/.usage-alert-engine.cjs
 tests/.usage-snapshots.cjs
 tests/.usage-providers.cjs
+tests/.agent-chat-acp.cjs
+tests/.agent-chat-service.cjs
 release/
 
 # stray local test artifacts

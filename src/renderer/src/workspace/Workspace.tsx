@@ -30,7 +30,7 @@ import 'dockview-react/dist/styles/dockview.css'
 import { connectPromptFor, type HostKeyPromptEvent, type SshConnection, type SshSecretOverride } from '@shared/connections'
 import { DEFAULT_LANGUAGE, t, tFor, type Language } from '@shared/i18n'
 import { autoTerminalTitleNumber, nextTerminalTitle, retitleAutoTitles } from '@shared/terminalTitle'
-import { buildLaunchArgs, getLaunchAgent, type AgentLaunchSelection } from '@shared/agentLaunch'
+import { buildLaunchArgs, getLaunchAgent, type AgentLaunchSelection, type LaunchAgentId } from '@shared/agentLaunch'
 import {
   planAutoTitleDedupe,
   positionForPlacement,
@@ -38,6 +38,7 @@ import {
   type NewTerminalPlacement
 } from './terminalPlacement'
 import { NewTerminalLauncher } from './NewTerminalLauncher'
+import { TabCloseConfirmModal } from './TabCloseConfirmModal'
 import { useNewTerminalLauncherStore, type LauncherAnchorRect } from './newTerminalLauncherStore'
 import { anchorRectFromEvent } from './newTerminalLauncherAnchor'
 import { ConnectionSidebar } from '../connections/ConnectionSidebar'
@@ -47,6 +48,9 @@ import { ConnectFlow } from './ConnectFlow'
 import { HostKeyModal } from './HostKeyModal'
 import { TerminalPanel } from './TerminalPanel'
 import { ApplyTemplateModal, SaveTemplateModal, TerminalTab } from './TerminalTab'
+import { AgentChatPanel } from './AgentChatPanel'
+import { AgentChatTab } from './AgentChatTab'
+import type { AgentChatParams } from './agentChatViewModel'
 import { applyTemplatePayload, type DockviewLike } from './templateApply'
 import { useBroadcastStore, writeBroadcast } from './broadcastStore'
 import { forgetSessionCwd, getSessionCwd, onSessionCwdChange, setSessionCwd } from './sessionCwdStore'
@@ -73,12 +77,16 @@ interface TerminalParams {
   hostLabel?: string
   /** saved SSH connection this session came from, for per-host highlight profiles */
   connectionId?: string
+  /** launch agent this pane started (tabs show its brand mark) */
+  agentId?: LaunchAgentId
 }
 
 export type { TerminalParams }
 
 const TERMINAL_COMPONENT = 'terminal'
 const TERMINAL_TAB_COMPONENT = 'terminal-tab'
+const AGENT_CHAT_COMPONENT = 'agentChat'
+const AGENT_CHAT_TAB_COMPONENT = 'agentChatTab'
 
 /**
  * Sessions we already asked to kill — kill once, never twice.
@@ -104,12 +112,18 @@ const DOCKVIEW_THEME: DockviewTheme = {
 const DOCKVIEW_COMPONENTS = {
   [TERMINAL_COMPONENT]: (props: IDockviewPanelProps<TerminalParams>) => (
     <TerminalPanel {...props} onSessionDead={markSessionDead} />
+  ),
+  [AGENT_CHAT_COMPONENT]: (props: IDockviewPanelProps<AgentChatParams>) => (
+    <AgentChatPanel {...props} />
   )
 }
 
 const DOCKVIEW_TAB_COMPONENTS = {
   [TERMINAL_TAB_COMPONENT]: (props: IDockviewPanelHeaderProps<TerminalParams>) => (
     <TerminalTab {...props} />
+  ),
+  [AGENT_CHAT_TAB_COMPONENT]: (props: IDockviewPanelHeaderProps<AgentChatParams>) => (
+    <AgentChatTab {...props} />
   )
 }
 
@@ -407,12 +421,13 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     const collect = (api: DockviewApi | undefined): SessionPanelState[] => {
       if (!api) return []
       return api.panels.map((panel) => {
-        const params = panel.params as TerminalParams | undefined
+        const params = panel.params as (TerminalParams & Partial<AgentChatParams>) | undefined
+        const chatId = params?.chatId
         return {
           panelId: panel.id,
           title: panel.title ?? '',
-          kind: params?.sessionKind === 'ssh' ? 'ssh' : 'local',
-          cwd: getSessionCwd(params?.sessionId),
+          kind: chatId ? 'chat' : params?.sessionKind === 'ssh' ? 'ssh' : 'local',
+          cwd: chatId ? params?.cwd : getSessionCwd(params?.sessionId),
           hostLabel: params?.hostLabel
         }
       })
@@ -450,12 +465,16 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
   }, [])
 
   const createSession = useCallback(
-    async (cwd?: string, startup?: PtyStartup): Promise<string> => {
+    async (cwd?: string, startup?: PtyStartup, shell?: string): Promise<string> => {
       // `cwd` is the memory hook: a restored pane and a freshly opened one both
       // start where the user left off. The main process validates the path and
       // answers with the directory it actually used, which seeds the cwd store so
       // an immediate snapshot save already reflects it.
-      const opts = startup ? { ...(cwd ? { cwd } : {}), startup } : cwd ? { cwd } : {}
+      const opts = {
+        ...(cwd ? { cwd } : {}),
+        ...(startup ? { startup } : {}),
+        ...(shell ? { shell } : {})
+      }
       const result = await window.api.createPty(opts)
       setSessionCwd(result.id, result.cwd)
       return result.id
@@ -486,7 +505,11 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
   const recountAll = useCallback((): void => {
     const terminal = terminalApiRef.current
     const ssh = sshApiRef.current
-    const t = terminal ? terminal.panels.filter((p) => sessionIdOf(p)).length : 0
+    const t = terminal
+      ? terminal.panels.filter(
+          (p) => sessionIdOf(p) || Boolean((p.params as Partial<AgentChatParams> | undefined)?.chatId)
+        ).length
+      : 0
     const s = ssh ? ssh.panels.filter((p) => sessionIdOf(p)).length : 0
     setModeCounts((prev) => (prev.terminal === t && prev.ssh === s ? prev : { terminal: t, ssh: s }))
   }, [])
@@ -511,7 +534,9 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
     retitleAutoTitles(
       [terminalApiRef.current, sshApiRef.current].flatMap((api) =>
         (api?.panels ?? []).filter(
-          (panel) => (panel.params as TerminalParams | undefined)?.sessionKind !== 'ssh'
+          (panel) =>
+            panel.view.contentComponent !== AGENT_CHAT_COMPONENT &&
+            (panel.params as TerminalParams | undefined)?.sessionKind !== 'ssh'
         )
       )
     )
@@ -553,6 +578,8 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
 
       const cleanups = [
         api.onDidRemovePanel((panel: IDockviewPanel) => {
+          const chatId = (panel.params as Partial<AgentChatParams> | undefined)?.chatId
+          if (typeof chatId === 'string' && chatId) void window.api.agentChatClose(chatId)
           // Closing a pane keeps its directory as the seed for the next one.
           // SSH panes are excluded: their tracked cwd is a *remote* path (OSC 7
           // from the remote shell), and seeding a new local terminal with it
@@ -788,7 +815,12 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
    *  is the optional agent selection. Errors propagate to the launcher so it
    *  can surface them — nothing is swallowed here. */
   const addTerminal = useCallback(
-    async (placement: NewTerminalPlacement = { kind: 'default' }, launch?: AgentLaunchSelection): Promise<void> => {
+    async (
+      placement: NewTerminalPlacement = { kind: 'default' },
+      launch?: AgentLaunchSelection,
+      shell?: string,
+      cwd?: string
+    ): Promise<void> => {
       const current = terminalApiRef.current
       if (!current) return
       useWorkspaceModeStore.getState().setMode('terminal')
@@ -818,7 +850,8 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         title = spec.label
       }
 
-      const sessionId = await createSession(inherit, startup)
+      const selectedShell = shell ?? launch?.shell
+      const sessionId = await createSession(cwd ?? inherit, startup, selectedShell)
       const position = positionForPlacement(placement, refsFromDockview(current))
 
       current.addPanel<TerminalParams>({
@@ -826,11 +859,98 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
         component: TERMINAL_COMPONENT,
         tabComponent: TERMINAL_TAB_COMPONENT,
         title: title ?? nextTerminalTitle(current.panels.map((p) => p.title)),
-        params: { sessionId, sessionKind: 'local' },
+        params: { sessionId, sessionKind: 'local', ...(launch ? { agentId: launch.agentId } : {}) },
         ...(position ? { position } : {})
       })
     },
     [createSession]
+  )
+
+  /**
+   * Open a native agent chat pane in the terminal dockview. The chat is handed
+   * to the main process first (`agentChatOpen` is idempotent by `chatId`), so a
+   * failed spawn/handshake rejects into the launcher instead of leaving an empty
+   * pane behind. The panel component re-opens the same `chatId` on mount and
+   * receives the event replay.
+   */
+  const addAgentChat = useCallback(
+    async (
+      placement: NewTerminalPlacement = { kind: 'default' },
+      launch: AgentLaunchSelection & { chatModelId?: string; thinking?: string },
+      explicitCwd?: string
+    ): Promise<void> => {
+      const current = terminalApiRef.current
+      if (!current) return
+      useWorkspaceModeStore.getState().setMode('terminal')
+      const spec = getLaunchAgent(launch.agentId)
+      if (!spec) throw new Error(`Unknown launch agent: ${String(launch.agentId)}`)
+      const cwd =
+        explicitCwd ??
+        getSessionCwd(sessionIdOf(activeTerminalPanelRef.current)) ??
+        lastLocalCwdRef.current ??
+        undefined
+      let detections: Awaited<ReturnType<typeof window.api.detectAgentLaunch>> = []
+      try {
+        detections = await window.api.detectAgentLaunch(false)
+      } catch {
+        detections = []
+      }
+      const detection = detections.find((item) => item.id === launch.agentId)
+      if (!detection || detection.state !== 'installed' || !detection.commandPath) {
+        throw new Error(t('workspace.chat.cliMissing'))
+      }
+      const chatId = crypto.randomUUID()
+      const result = await window.api.agentChatOpen({
+        chatId,
+        agentId: 'kimi',
+        commandPath: detection.commandPath,
+        ...(cwd ? { cwd } : {}),
+        ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.chatModelId ? { modelChatId: launch.chatModelId } : {}),
+        ...(launch.thinking ? { thinking: launch.thinking } : {}),
+        ...(launch.prompt ? { prompt: launch.prompt } : {})
+      })
+      if (!result.ok) throw new Error(result.message || t('workspace.chat.openFailed'))
+      const position = positionForPlacement(placement, refsFromDockview(current))
+      const params: AgentChatParams = {
+        chatId,
+        agentId: 'kimi',
+        ...(cwd ? { cwd } : {}),
+        ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.chatModelId ? { modelChatId: launch.chatModelId } : {}),
+        ...(launch.thinking ? { thinking: launch.thinking } : {})
+      }
+      current.addPanel<AgentChatParams>({
+        id: panelId(),
+        component: AGENT_CHAT_COMPONENT,
+        tabComponent: AGENT_CHAT_TAB_COMPONENT,
+        title: t('workspace.chat.tabTitle', { agent: spec.label }),
+        params,
+        ...(position ? { position } : {})
+      })
+    },
+    []
+  )
+
+  const handleLauncherLaunch = useCallback(
+    async (
+      placement: NewTerminalPlacement,
+      launch: AgentLaunchSelection | undefined,
+      mode: 'terminal' | 'chat' = 'terminal',
+      cwd?: string
+    ): Promise<void> => {
+      if (mode === 'chat' && launch) return addAgentChat(placement, launch, cwd)
+      return addTerminal(placement, launch, undefined, cwd)
+    },
+    [addAgentChat, addTerminal]
+  )
+
+  const handleLauncherQuickShell = useCallback(
+    async (shell: string | undefined): Promise<void> => {
+      const placement = useNewTerminalLauncherStore.getState().placement
+      return addTerminal(placement, undefined, shell)
+    },
+    [addTerminal]
   )
 
   /**
@@ -1125,7 +1245,11 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
       // numbering pattern is the wrong remedy there.
       const dedupePlan = planAutoTitleDedupe(
         [...(terminal?.panels ?? []), ...(ssh?.panels ?? [])]
-          .filter((p) => (p.params as TerminalParams | undefined)?.sessionKind !== 'ssh')
+          .filter(
+            (p) =>
+              p.view.contentComponent !== AGENT_CHAT_COMPONENT &&
+              (p.params as TerminalParams | undefined)?.sessionKind !== 'ssh'
+          )
           .map((p) => ({ id: p.id, title: p.title ?? '' })),
         autoTerminalTitleNumber,
         nextTerminalTitle
@@ -1482,7 +1606,14 @@ export default function Workspace({ onOpenSettings }: WorkspaceProps): React.JSX
       )}
 
       {/* Single launcher instance for every new-terminal entry. */}
-      <NewTerminalLauncher onLaunch={addTerminal} />
+      <NewTerminalLauncher
+        onLaunch={handleLauncherLaunch}
+        onQuickShell={handleLauncherQuickShell}
+        defaultCwd={
+          getSessionCwd(sessionIdOf(activeTerminalPanelRef.current)) ?? lastLocalCwdRef.current ?? undefined
+        }
+      />
+      <TabCloseConfirmModal />
 
       <SaveTemplateModal
         open={saveOpen}

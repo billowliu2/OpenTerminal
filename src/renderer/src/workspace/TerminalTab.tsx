@@ -1,30 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import { App, Button, Dropdown, Input, Modal, Popconfirm, Space } from 'antd'
 import type { MenuProps } from 'antd'
-import { CloudServerOutlined } from '@ant-design/icons'
+import { CloudServerOutlined, CodeOutlined } from '@ant-design/icons'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 
 import { useBroadcastStore } from './broadcastStore'
 import { SshHostBadge } from './SshHostBadge'
+import { isLaunchAgentId } from './newTerminalLauncherView'
+import { LaunchAgentMark } from '../usage/logos'
+import { getLaunchAgent } from '@shared/agentLaunch'
 import { useSettingsStore } from '@renderer/settings/store'
 import { DEFAULT_LANGUAGE, t, tFor } from '@shared/i18n'
 import type { LayoutMeta } from '@shared/ipc'
+import { needsTabCloseConfirm } from './tabCloseRules'
+import { requestCloseTargets } from './tabCloseConfirmStore'
 
 export type TerminalTabProps = IDockviewPanelHeaderProps<{
   sessionId?: string
   sessionKind?: 'local' | 'ssh'
   hostLabel?: string
+  agentId?: string
 }>
 
 /**
- * Custom tab renderer for terminal panels: default dockview tab look (title +
- * close glyph) with an antd context menu:
+ * Custom tab renderer for terminal panels: flat dockview tab look (icon +
+ * title + close glyph) with an antd context menu:
  *   关闭 / 关闭其他 / 关闭右侧
  *
- * SSH sessions get a 🖥 server icon and a green left-border accent so they're
- * visually distinct from local terminals. Every user-initiated close button,
- * menu action and the tablist's Delete/Backspace accelerator goes through
- * `requestClose`, which may ask for confirmation first (see below). Whatever
+ * Local terminals get a muted code glyph, agent-launched tabs their brand
+ * mark, and SSH sessions a server icon plus the host badge. Every user-initiated close button,
+ * menu action and the tablist's Delete/Backspace accelerator goes through the
+ * shared `requestCloseTargets` gate (see `tabCloseConfirmStore.ts`). Whatever
  * the path, the workspace's `onDidRemovePanel` handles the pty kill, so
  * nothing leaks.
  */
@@ -32,7 +38,6 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
   const panel = api.group // bound panel via the panel api
   type TabPanel = (typeof panel.panels)[number]
   const [title, setTitle] = useState<string | undefined>(api.title)
-  const [pending, setPending] = useState<TabPanel[] | null>(null)
   const [, forceMenuRefresh] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
   const selfIndex = panel.panels.findIndex((p) => p.api === api)
@@ -45,6 +50,7 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
   const language = useSettingsStore((s) => s.settings.system.language ?? DEFAULT_LANGUAGE)
 
   const isSsh = params?.sessionKind === 'ssh'
+  const agentSpec = isLaunchAgentId(params?.agentId) ? getLaunchAgent(params.agentId) : undefined
   const hostLabel: string | undefined = isSsh ? (params?.hostLabel || title) : undefined
   const tooltip = isSsh
     ? hostLabel && hostLabel !== title
@@ -73,36 +79,18 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
   // Confirmation has to happen *before* `api.close()`: dockview has no
   // vetoable close hook, and the workspace kills the session from
   // `onDidRemovePanel`, which is already too late to ask. Every user-initiated
-  // close entry point funnels through here; programmatic closes (a dead
-  // session, applying a layout template) call `api.close()` directly.
+  // close entry point funnels through `requestCloseTargets`; programmatic closes
+  // (a dead session, applying a layout template) call `api.close()` directly.
   //
   // Read the settings at call time: this runs from long-lived menu / keydown
   // handlers, so a value captured at render would go stale after a change.
   const needsConfirmFor = (targets: TabPanel[]): boolean => {
     const terminal = useSettingsStore.getState().settings.terminal
-    return targets.some((p) =>
-      (p.params as { sessionKind?: 'local' | 'ssh' } | undefined)?.sessionKind === 'ssh'
-        ? terminal.confirmSshTabClose
-        : terminal.confirmTabClose
-    )
+    return targets.some((p) => needsTabCloseConfirm(p, terminal))
   }
 
   const requestClose = (targets: TabPanel[]): void => {
-    if (targets.length === 0) return
-    if (!needsConfirmFor(targets)) {
-      for (const target of targets) target.api.close()
-      return
-    }
-    setPending(targets)
-  }
-
-  const closePending = (): void => {
-    if (!pending) return
-    // Liveness filter: something else (a dead session, another tab's menu) may
-    // have closed a target while the dialog was up. Asked of the panel itself —
-    // its `group` follows it across groups, unlike a render-time snapshot.
-    for (const target of pending) if (target.group.panels.includes(target)) target.api.close()
-    setPending(null)
+    requestCloseTargets(targets)
   }
 
   // dockview closes the focused tab on Delete/Backspace from a keydown listener
@@ -156,10 +144,7 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
     ],
     onClick: ({ key }) => {
       const self = selfPanel()
-      if (!self) {
-        api.close()
-        return
-      }
+      if (!self) return
       // `api.group.panels` is the live group array and `close()` splices it, so
       // the targets must be snapshotted first — otherwise every element that
       // shifts into the current index is skipped. Read through `api.group`
@@ -190,7 +175,18 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
           className={`workspace-terminal-tab${isSsh ? ' workspace-terminal-tab-ssh' : ''}`}
           title={tooltip}
         >
-          {isSsh && <CloudServerOutlined className="workspace-terminal-tab-icon" />}
+          {agentSpec ? (
+            <LaunchAgentMark
+              agentId={agentSpec.id}
+              name={agentSpec.label}
+              size={14}
+              className="workspace-terminal-tab-mark"
+            />
+          ) : isSsh ? (
+            <CloudServerOutlined className="workspace-terminal-tab-icon" />
+          ) : (
+            <CodeOutlined className="workspace-terminal-tab-icon workspace-terminal-tab-icon-code" />
+          )}
           <span className="workspace-terminal-tab-title">{title}</span>
           {isSsh && hostLabel && <SshHostBadge label={hostLabel} language={language} />}
           {isBroadcastTarget && (
@@ -218,20 +214,6 @@ export function TerminalTab({ api, params }: TerminalTabProps): React.JSX.Elemen
           </button>
         </div>
       </Dropdown>
-      <Modal
-        open={pending !== null}
-        title={tFor(language, 'workspace.tab.closeConfirmTitle')}
-        okText={tFor(language, 'workspace.tab.closeConfirmOk')}
-        okButtonProps={{ danger: true }}
-        cancelText={tFor(language, 'common.cancel')}
-        maskClosable={false}
-        onOk={closePending}
-        onCancel={() => setPending(null)}
-      >
-        {pending && pending.length === 1
-          ? tFor(language, 'workspace.tab.closeConfirmOne', { title: pending[0].title ?? '' })
-          : tFor(language, 'workspace.tab.closeConfirmMany', { count: pending?.length ?? 0 })}
-      </Modal>
     </>
   )
 }

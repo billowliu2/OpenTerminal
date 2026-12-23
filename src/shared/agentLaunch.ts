@@ -65,6 +65,8 @@ export interface LaunchModel {
   label: string
   /** 该模型支持的力度；空 = 隐藏力度行 */
   efforts: string[]
+  /** 原生聊天的 ACP `provider/model` id（仅 kimi 配置模型推导）；argv 永不吃它 */
+  chatId?: string
 }
 
 /** 参数写法：flag 直接跟值；config 用 `-c key=value`（Codex 的 model/effort）。 */
@@ -108,6 +110,12 @@ export interface AgentLaunchSelection {
   model?: string
   effort?: string
   prompt?: string
+  /** 原生聊天：选择模型的 ACP `provider/model` id；`buildLaunchArgs` 不读取 */
+  chatModelId?: string
+  /** 原生聊天：思考强度（kimi）；`buildLaunchArgs` 不读取 */
+  thinking?: string
+  /** 空白 shell 直开时传给 createPty 的可执行文件名；与 agentId 不同时使用 */
+  shell?: string
 }
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']

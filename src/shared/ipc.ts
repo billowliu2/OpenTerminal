@@ -184,6 +184,20 @@ export const Ipc = {
   /** renderer -> main: one minimal live request through a configured model */
   AGENT_CONFIG_TEST_MODEL: 'agentConfig:testModel',
 
+  // ---- native agent chat (ACP over stdio; the main process owns the CLI subprocess) ----
+  /** renderer -> main: chat capability per registered agent */
+  AGENT_CHAT_CAPABILITIES: 'agentChat:capabilities',
+  /** renderer -> main: open (or re-attach to) one chat; idempotent by `chatId` */
+  AGENT_CHAT_OPEN: 'agentChat:open',
+  AGENT_CHAT_PROMPT: 'agentChat:prompt',
+  AGENT_CHAT_CANCEL: 'agentChat:cancel',
+  AGENT_CHAT_PERMISSION_RESPOND: 'agentChat:permissionRespond',
+  AGENT_CHAT_QUESTION_RESPOND: 'agentChat:questionRespond',
+  AGENT_CHAT_SET_CONFIG: 'agentChat:setConfig',
+  AGENT_CHAT_CLOSE: 'agentChat:close',
+  /** main -> renderer broadcast: AgentChatEventEnvelope */
+  AGENT_CHAT_EVENT: 'agentChat:event',
+
   // ---- updater (check/download/install + state broadcast) ----
   UPDATE_CHECK: 'update:check',
   UPDATE_DOWNLOAD: 'update:download',
@@ -295,7 +309,8 @@ export interface PtyCreateResult {
 export interface SessionPanelState {
   panelId: string
   title: string
-  kind: 'local' | 'ssh'
+  /** `chat` = native agent chat pane; its session is re-opened from the layout params */
+  kind: 'local' | 'ssh' | 'chat'
   /** last known working directory (local panels; also recorded for ssh panes
    *  so a reconnected pane starts somewhere sensible) */
   cwd?: string

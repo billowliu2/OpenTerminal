@@ -22,6 +22,7 @@ import { applyWindowChrome } from './windowChrome'
 import { onLanguageChange, t } from '@shared/i18n'
 import { getThemeById } from '@shared/theme'
 import { runUsageCli } from './usage/cli'
+import { closeAllAgentChats } from './agentChat'
 
 // CLI mode: `OpenTerminal.exe usage add|list|remove|providers ...` writes the
 // usage account store and exits without creating a window, IPC, tray, or
@@ -340,6 +341,9 @@ app.on('before-quit', () => {
   // Let window 'close' events pass through so teardown completes.
   markQuitting()
   killAllPtys()
+  // Native agent chats own CLI subprocesses too: terminate every live one so
+  // none outlive the app.
+  void closeAllAgentChats()
   // Probe worker threads are ours to stop: a terminated-on-quit thread pool
   // otherwise keeps the process alive past the last window.
   shutdownRuleValidator()

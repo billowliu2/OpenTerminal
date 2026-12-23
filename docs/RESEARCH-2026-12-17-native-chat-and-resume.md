@@ -1,7 +1,7 @@
 # 原生 Chat 与跨重启续聊调研（参考 Orac）
 
-> 日期：2026-12-17
-> 状态：**调研与迁移方案，尚未实施原生 Chat、自动续聊或 daemon**
+> 日期：2026-12-17（2026-12-18 更新实施状态）
+> 状态：**P1「Kimi 原生 Chat 最小闭环」已实施并在 dev 环境用真实 Kimi CLI 2.10.1 验收**（启动聊天、流式、工具调用、权限卡、关闭清理、`session/load` 重启恢复）；其余智能体的 native Chat、TUI 自动续聊（P2）与 daemon（P4）仍是方案。实施计划与验收矩阵见 `docs/PLAN-2026-12-17-native-chat-kimi.md`
 > 参考项目：`D:/Orac`；目标项目：`D:/Coding/OpenTerminal`
 > 硬约束：现有工作区记忆必须保留；布局、工作区模式、每面板 cwd、`lastLocalCwd` 与启动恢复时机不得回归。
 > 本文区分已核实的源码事实、建议设计和仍需真实 CLI 验证的能力，不把方案写成已支持功能。
@@ -247,7 +247,18 @@ interface SessionPanelLaunchMeta {
 
 ## 10. 本轮范围
 
-本轮已经落地的是启动器非模态交互、Windows 无补回车启动及重复点击保护。本文中的 native Chat、session id 自动采集、TUI 自动续聊、原生历史加载和 daemon 均为后续方案，当前没有宣称实现。
+2026-12-17 已落地：启动器非模态交互、Windows 无补回车启动及重复点击保护。
+
+2026-12-18 已落地（分支 `Dev_20261216`，未提交）：Kimi 原生 Chat 最小闭环——`src/shared/agentChat.ts` 契约、`src/main/agentChat/` ACP 服务（幂等 open、事件回放带 `firstSeq`、权限/提问 TTL、能力探测）、渲染层 `AgentChatPanel`（与终端同标签栏）、启动器「启动终端 / 启动聊天」双按钮与聊天状态、`providerSessionId` 持久化与重启 `session/load` 恢复、Orac 风格标签栏。离线测试 68 → 71 个（`agent-chat-acp` / `agent-chat-service` / `agent-chat-view`）。
+
+仍未实施：其它智能体的 native Chat、session id 自动采集、TUI 自动续聊、daemon。
+
+验收记录（真实 CLI）：
+- 启动器空白态只有「启动终端 Ctrl+↵」；Kimi 行探测为「支持聊天」后出现「启动聊天 ↵」、模型 `provider/model` 副文本、思考强度条、提示词框。
+- 带提示词启动聊天 → 标签「Kimi 聊天」、模型/思考/模式选择器、用户气泡 → 助手回复、上下文用量。
+- Default 模式下 `echo` 工具调用完成并回到回复；Write 触发 `session/request_permission`（`approve_once / approve_always / reject`）。
+- 关闭标签页 → `kimi acp` 子进程终止；重启 dev → 面板随布局恢复、自动 `session/load`、历史（用户 + 助手）回放。
+- 验收中发现并修复：回放 0 起 seq 与实时 1 起 seq 交错丢事件（恢复后助手回复消失）、回合中状态不发 `streaming`、工具标题被无 title 的更新帧覆盖成内部 id、Reject 按钮被画成主按钮、启动器左栏名称被聊天状态文字挤成省略号。
 
 ## 11. 证据索引
 
